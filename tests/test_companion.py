@@ -5,7 +5,13 @@ from typing import Any
 import pytest
 from pydantic import ValidationError
 
-from steersman.companion import companion_path, parse_companion, serialize_companion
+from steersman.companion import (
+    Link,
+    Workflow1,
+    companion_path,
+    parse_companion,
+    serialize_companion,
+)
 
 
 @pytest.fixture
@@ -80,11 +86,34 @@ def test_workflow_one_without_form_or_versions(snapshot: dict[str, Any]) -> None
     )
     del snapshot["last_node_id"], snapshot["last_link_id"], snapshot["links"]
     snapshot.update(
-        version=1,
+        version=1.0,
         state=dict(lastGroupId=0, lastNodeId=7, lastLinkId=0, lastRerouteId=0),
     )
     record = parse_companion(json.dumps(snapshot))
-    assert json.loads(serialize_companion(record)) == snapshot
+    assert isinstance(record, Workflow1)
+    assert parse_companion(serialize_companion(record)) == record
+    record.extra.steersman_output.versions["backend"] = "2"
+    record.links.append(
+        Link(
+            id=1, origin_id=7, origin_slot="0", target_id=8, target_slot=0, type="IMAGE"
+        )
+    )
+    assert parse_companion(serialize_companion(record)) == record
+
+
+def test_invalid_edit(snapshot: dict[str, Any]) -> None:
+    record = parse_companion(json.dumps(snapshot))
+    record.extra.steersman_output.batch_index = 3
+    with pytest.raises(ValidationError, match="batch_index"):
+        serialize_companion(record)
+
+
+def test_link_slots(snapshot: dict[str, Any]) -> None:
+    snapshot["links"] = [[1, 7, 0, 8, "0", "IMAGE"]]
+    assert (
+        json.loads(serialize_companion(parse_companion(json.dumps(snapshot))))
+        == snapshot
+    )
 
 
 @pytest.mark.parametrize(
@@ -97,6 +126,7 @@ def test_workflow_one_without_form_or_versions(snapshot: dict[str, Any]) -> None
         ("batch_size", 0),
         ("batch_id", " "),
         ("original_suffix", "../file"),
+        ("original_suffix", ".JSON"),
         ("prompt", {}),
         ("prompt", {"7": {"inputs": {}}}),
         ("seed", False),
@@ -109,14 +139,14 @@ def test_workflow_one_without_form_or_versions(snapshot: dict[str, Any]) -> None
 )
 def test_invalid_output(snapshot: dict[str, Any], key: str, bad: object) -> None:
     snapshot["extra"]["steersman_output"][key] = bad
-    with pytest.raises(ValidationError, match=key):
+    with pytest.raises(ValueError, match=key):
         parse_companion(json.dumps(snapshot))
 
 
 @pytest.mark.parametrize("key", ["nodes", "links", "extra", "version"])
 def test_missing_workflow_field(snapshot: dict[str, Any], key: str) -> None:
     del snapshot[key]
-    with pytest.raises(ValidationError, match=key):
+    with pytest.raises(ValueError, match=key):
         parse_companion(json.dumps(snapshot))
 
 
@@ -124,3 +154,8 @@ def test_nonfinite_extension(snapshot: dict[str, Any]) -> None:
     snapshot["extension"] = float("nan")
     with pytest.raises(ValueError, match="Non-finite"):
         parse_companion(json.dumps(snapshot))
+
+
+def test_companion_cannot_replace_itself() -> None:
+    with pytest.raises(ValueError, match="reserved"):
+        companion_path(Path("forest.json"))

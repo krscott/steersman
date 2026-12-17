@@ -6,16 +6,25 @@ from pathlib import Path
 from typing import Annotated, Self
 
 import pydantic
+
+# One overload of Field has an untyped default argument.
 from pydantic import Field  # pyright: ignore[reportUnknownVariableType]
-from pydantic import (  # The default argument in one Pydantic overload is untyped.
+from pydantic import (
+    AfterValidator,
     BaseModel,
     ConfigDict,
-    TypeAdapter,
     model_validator,
 )
 
 
+def _media_suffix(suffix: str) -> str:
+    if suffix.lower() == ".json":
+        raise ValueError("The .json suffix is reserved for companions")
+    return suffix
+
+
 def companion_path(original: Path) -> Path:
+    _media_suffix(original.suffix)
     return original.with_suffix(".json")
 
 
@@ -43,7 +52,9 @@ class PromptNode(_Extensible):
 
 class Output(_Record):
     version: int = Field(ge=1, le=1)
-    original_suffix: str = Field(pattern=r"^\.[a-zA-Z0-9]+$")
+    original_suffix: Annotated[str, AfterValidator(_media_suffix)] = Field(
+        pattern=r"^\.[a-zA-Z0-9]+$"
+    )
     batch_id: Text
     batch_size: int = Field(gt=0)
     batch_index: int = Field(ge=0)
@@ -68,6 +79,7 @@ class Extra(_Extensible):
 
 type Number = int | float
 type NodeId = int | Text
+type Slot = int | Annotated[str, Field(pattern=r"^[0-9]+$")]
 type LinkType = str | list[str] | Number
 
 
@@ -101,7 +113,7 @@ class Workflow04(_Workflow):
     last_node_id: NodeId
     last_link_id: int
     links: list[
-        Annotated[tuple[int, NodeId, int, NodeId, int, LinkType], Field(strict=False)]
+        Annotated[tuple[int, NodeId, Slot, NodeId, Slot, LinkType], Field(strict=False)]
     ]
 
 
@@ -115,20 +127,19 @@ class GraphState(_Extensible):
 class Link(_Extensible):
     id: int
     origin_id: NodeId
-    origin_slot: int
+    origin_slot: Slot
     target_id: NodeId
-    target_slot: int
+    target_slot: Slot
     type: LinkType
 
 
 class Workflow1(_Workflow):
-    version: int = Field(ge=1, le=1)
+    version: Number = Field(ge=1, le=1)
     state: GraphState
     links: list[Link] = Field(default_factory=list[Link])
 
 
 type Companion = Workflow04 | Workflow1
-_adapter: TypeAdapter[Companion] = TypeAdapter(Workflow04 | Workflow1)
 
 
 def _finite(token: str) -> float:
@@ -139,10 +150,20 @@ def _finite(token: str) -> float:
 
 
 def parse_companion(data: str | bytes) -> Companion:
-    return _adapter.validate_python(
-        json.loads(data, parse_float=_finite, parse_constant=_finite)
-    )
+    obj: object = json.loads(data, parse_float=_finite, parse_constant=_finite)
+    match obj:
+        case {"version": 0.4}:
+            return Workflow04.model_validate(obj)
+        case {"version": 1}:
+            return Workflow1.model_validate(obj)
+        case _:
+            raise ValueError("Expected a ComfyUI workflow with version 0.4 or 1")
 
 
 def serialize_companion(record: Companion) -> bytes:
-    return _adapter.dump_json(record, exclude_unset=True)
+    # Nested collections can change after validation, even on frozen models.
+    data = json.dumps(
+        record.model_dump(by_alias=True, warnings="error"), allow_nan=False, indent=2
+    ).encode()
+    parse_companion(data)
+    return data
