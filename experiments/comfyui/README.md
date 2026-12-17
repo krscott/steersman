@@ -30,6 +30,7 @@ This calls [validate_prompt](https://github.com/Comfy-Org/ComfyUI/blob/d54bc8caa
 without starting a server, queueing or executing either graph.
 
 ```sh
+(
 prompts=$PWD/node_modules/.comfyui
 cd "${COMFYUI:?Set COMFYUI to the ComfyUI checkout}" || exit 1
 python3 - "$prompts" <<'PY'
@@ -46,6 +47,7 @@ for name in ("scaled", "bypass"):
     if not result[0] or set(result[2]) != {"9"} or result[3]:
         raise SystemExit(1)
 PY
+)
 ```
 
 ## Integration recommendation

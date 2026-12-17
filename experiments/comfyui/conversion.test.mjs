@@ -1,22 +1,26 @@
 import assert from 'node:assert/strict'
-import { readFile, writeFile } from 'node:fs/promises'
+import { readFile, rm, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 import { chromium } from 'playwright-core'
 
-const workflow = JSON.parse(await readFile('workflow.json'))
 const root = 'node_modules/.comfyui/comfyui_frontend_package/static'
 const origin = 'http://localhost'
-const responses = {
-  '/api/object_info': JSON.parse(await readFile('object_info.json')),
-  '/api/users': { storage: 'server', migrated: true },
-  '/api/settings': {},
-  '/api/features': {},
-  '/api/system_stats': { system: { argv: [], comfyui_version: '0.49.0' }, devices: [] },
-  '/api/extensions': [],
-}
-
 test('export saved workflow with the ComfyUI frontend', async t => {
+  for (const name of ['scaled', 'bypass']) {
+    await rm(`node_modules/.comfyui/${name}.json`, { force: true })
+  }
+  assert.ok(process.env.CHROMIUM, 'Set CHROMIUM to a Chromium executable')
+  const workflow = JSON.parse(await readFile('workflow.json'))
+  const responses = {
+    '/api/object_info': JSON.parse(await readFile('object_info.json')),
+    '/api/users': { storage: 'server', migrated: true },
+    '/api/settings': {},
+    '/api/features': {},
+    '/api/system_stats': { system: { argv: [], comfyui_version: '0.49.0' }, devices: [] },
+    '/api/extensions': [],
+  }
+
   const browser = await chromium.launch({ executablePath: process.env.CHROMIUM })
   t.after(() => browser.close())
   const page = await browser.newPage({ serviceWorkers: 'block' })
@@ -32,7 +36,8 @@ test('export saved workflow with the ComfyUI frontend', async t => {
       .catch(() => route.fulfill({status:404}))
   })
   await page.goto(origin)
-  await page.waitForFunction(() => window.app?.graph, null, { timeout: 8000 })
+  // Startup can still replace the graph after window.app becomes available.
+  await page.waitForFunction(() => window.app?.graph && !window.app.extensionManager.spinner)
 
   const source = {
     class_type: 'EmptyImage',
