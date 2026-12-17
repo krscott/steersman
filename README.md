@@ -19,12 +19,14 @@ serve the directory's contents.
 
 Use `steersman.comfyui.connect()` with a running ComfyUI server. It defaults to
 `http://127.0.0.1:8188`. Pass a trusted HTTP(S) base URL for a remote server
-and an optional ComfyUI user ID for multi-user storage.
+without embedded credentials. Pass `user=` with a ComfyUI user ID for multi-user
+storage. Environment proxies and certificate settings are disabled by default
+to keep local prompts off proxies. Set `trust_env=True` to use them.
 
 ```python
 from steersman.comfyui import connect
 
-with connect("https://example.org/comfy", user="artist") as client:
+with connect("https://example.org/comfy") as client:
     paths = client.workflows()
     if paths:
         graph = client.workflow(paths[0])
@@ -33,8 +35,12 @@ with connect("https://example.org/comfy", user="artist") as client:
 Saved graphs stay in ComfyUI. Supply an executable API-format prompt separately
 to `job = client.submit(prompt)` inside the same context. Check `job.node_errors`
 for rejected nodes. Each `job.result()` checks only that prompt and returns
-node outputs and image bytes in memory. Missing history returns `None` while
-pending or after eviction, so bound polling time. Execution failures raise
+node outputs and media references. Each item in `result.files` corresponds to
+an entry in ComfyUI’s `images` field, which can include videos. Call its
+`download()` method to fetch its bytes before leaving the context.
+Custom entries without a standard file reference remain in `result.outputs`.
+Limit polling time because `None` can mean the prompt is pending or its history
+was lost after eviction or a restart. Execution failures raise
 `ExecutionError`. HTTP errors propagate through HTTPX. A timed-out submission
 may already be queued.
 

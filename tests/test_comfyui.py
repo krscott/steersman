@@ -12,7 +12,7 @@ from steersman.comfyui import ComfyUI, Document, ExecutionError, connect
 
 type Exchange = tuple[str, int, bytes]
 PROMPT: Document = {"1": {"class_type": "Example", "inputs": {}}}
-ACCEPTED = b'{"prompt_id":"mine","node_errors":{}}'
+ACCEPTED = b'{"prompt_id":"mine","node_errors":{"2":{"errors":["invalid"]}}}'
 
 
 @pytest.fixture
@@ -28,6 +28,8 @@ def server() -> Iterator[tuple[ComfyUI, list[Exchange]]]:
             )
             _, status, data = script[len(requests) - 1]
             self.send_response(status)
+            if data.startswith(b"<html>"):
+                self.send_header("Content-Type", "text/html; charset=utf-8")
             self.end_headers()
             self.wfile.write(data)
 
@@ -58,9 +60,9 @@ def test_workflows(server: tuple[ComfyUI, list[Exchange]]) -> None:
     script.extend(
         [
             (listing, 404, b"Directory not found"),
-            (listing, 200, b'["notes.txt","a/b #?.json","A.JSON"]'),
+            (listing, 200, b'["notes.txt","../hidden.json","a/b #?%41.json","A.JSON"]'),
             (
-                "GET /comfy/userdata/workflows%2Fa%2Fb%20%23%3F.json",
+                "GET /comfy/userdata/workflows%2Fa%2Fb%20%23%3F%252541.json",
                 200,
                 b'{"nodes":[]}',
             ),
@@ -68,8 +70,8 @@ def test_workflows(server: tuple[ComfyUI, list[Exchange]]) -> None:
         ]
     )
     assert client.workflows() == []
-    assert client.workflows() == ["A.JSON", "a/b #?.json"]
-    assert client.workflow("a/b #?.json") == {"nodes": []}
+    assert client.workflows() == ["A.JSON", "a/b #?%41.json"]
+    assert client.workflow("a/b #?%41.json") == {"nodes": []}
     with pytest.raises(httpx.HTTPStatusError):
         client.workflows()
     for path in ("../settings.json", "/a.json", "a\\b.json", "a.txt"):
@@ -83,7 +85,7 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
         dict(filename="a & b.png", subfolder="one/two", type=kind)
         for kind in ("output", "temp")
     ]
-    outputs = {"4": {"images": refs}, "5": {"text": ["ok"]}}
+    outputs = {"4": {"images": [*refs, "custom"]}, "5": {"text": ["ok"]}}
     entry: dict[str, object] = {
         "status": {"status_str": "success", "completed": True, "messages": []},
         "outputs": outputs,
@@ -93,19 +95,24 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
             ("POST /comfy/prompt", 200, ACCEPTED),
             ("GET /comfy/history/mine", 200, b"{}"),
             ("GET /comfy/history/mine", 200, json.dumps({"mine": entry}).encode()),
+            ("GET /comfy/view?" + urlencode(refs[1]), 404, b"expired"),
+            ("GET /comfy/view?" + urlencode(refs[0]), 200, b"<html>login</html>"),
             ("GET /comfy/view?" + urlencode(refs[0]), 200, b"\x89PNG"),
-            ("GET /comfy/view?" + urlencode(refs[1]), 200, b"\xff"),
         ]
     )
     job = client.submit(PROMPT)
+    assert job.node_errors == {"2": {"errors": ["invalid"]}}
     assert job.prompt_id == "mine"
     assert job.result() is None
     result = job.result()
     assert result and result.outputs == outputs
-    assert [(image.node_id, image.data) for image in result.images] == [
-        ("4", b"\x89PNG"),
-        ("4", b"\xff"),
-    ]
+    original, preview = result.files
+    assert original.node_id == preview.node_id == "4"
+    with pytest.raises(httpx.HTTPStatusError):
+        preview.download()
+    with pytest.raises(ValueError, match="text/html"):
+        original.download()
+    assert original.download() == b"\x89PNG"
 
 
 def test_errors(server: tuple[ComfyUI, list[Exchange]]) -> None:
@@ -127,5 +134,22 @@ def test_errors(server: tuple[ComfyUI, list[Exchange]]) -> None:
     assert error.value.response.text == "invalid prompt"
     with pytest.raises(ValidationError):
         client.submit(PROMPT)
-    with pytest.raises(ExecutionError, match="interrupted"):
+    with pytest.raises(ExecutionError, match="mine failed") as failure:
         client.submit(PROMPT).result()
+    assert failure.value.messages == ["interrupted"]
+    assert "interrupted" not in str(failure.value)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "https://user:password@example.org",
+        "file:///tmp",
+        "http://",
+        "https://example.org/comfy?",
+        "http://example.org/#fragment",
+    ],
+)
+def test_invalid_base_url(url: str) -> None:
+    with pytest.raises(ValueError, match="base URL"), connect(url):
+        pytest.fail("accepted invalid base URL")

@@ -7,7 +7,13 @@ from typing import Annotated, Literal
 from urllib.parse import quote
 
 import httpx
-from pydantic import BaseModel, JsonValue, StringConstraints, TypeAdapter
+from pydantic import (
+    BaseModel,
+    JsonValue,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+)
 
 type Document = dict[str, JsonValue]
 
@@ -28,27 +34,51 @@ class _Entry(BaseModel):
     outputs: dict[str, Document]
 
 
-class ImageRef(BaseModel):
+_history = TypeAdapter(dict[str, _Entry])
+_paths = TypeAdapter(list[str])
+_document = TypeAdapter(dict[str, JsonValue])
+
+
+class FileRef(BaseModel):
     filename: Annotated[str, StringConstraints(min_length=1)]
     subfolder: str
     type: Literal["output", "temp", "input"]
 
 
 @dataclass(frozen=True)
-class Image:
+class MediaFile:
     node_id: str
-    ref: ImageRef
-    data: bytes
+    ref: FileRef
+    _http: httpx.Client
+
+    def download(self) -> bytes:
+        """Fetch just this file while the client is open."""
+        response = self._http.get(
+            "view", params=self.ref.model_dump()
+        ).raise_for_status()
+        mime = (
+            response.headers.get("content-type", "").partition(";")[0].strip().lower()
+        )
+        if mime.startswith("text/") or mime in (
+            "application/json",
+            "application/xhtml+xml",
+        ):
+            raise ValueError(f"Expected media from ComfyUI /view, received {mime}")
+        return response.content
 
 
 @dataclass(frozen=True)
 class Result:
     outputs: dict[str, Document]
-    images: list[Image]
+    files: list[MediaFile]
 
 
 class ExecutionError(RuntimeError):
     """ComfyUI recorded an unsuccessful execution."""
+
+    def __init__(self, prompt_id: str, messages: list[JsonValue]):
+        super().__init__(f"ComfyUI prompt {prompt_id} failed")
+        self.messages = messages
 
 
 @dataclass(frozen=True)
@@ -60,25 +90,34 @@ class Submission:
     def result(self) -> Result | None:
         """Check once. Missing history (including a pending prompt) returns None."""
         response = self._http.get(f"history/{self.prompt_id}").raise_for_status()
-        history = TypeAdapter(dict[str, _Entry]).validate_json(response.content)
+        history = _history.validate_json(response.content)
         if not history:
             return None
         entry = history[self.prompt_id]
         if entry.status.status_str != "success" or not entry.status.completed:
-            raise ExecutionError(
-                f"Prompt {self.prompt_id} failed: {entry.status.messages}"
-            )
+            raise ExecutionError(self.prompt_id, entry.status.messages)
 
-        images: list[Image] = []
+        files: list[MediaFile] = []
         for node_id, output in entry.outputs.items():
-            for ref in TypeAdapter(list[ImageRef]).validate_python(
-                output.get("images", [])
-            ):
-                view = self._http.get(
-                    "view", params=ref.model_dump()
-                ).raise_for_status()
-                images.append(Image(node_id, ref, view.content))
-        return Result(entry.outputs, images)
+            images = output.get("images")
+            if isinstance(images, list):
+                for item in images:
+                    try:
+                        ref = FileRef.model_validate(item)
+                    except ValidationError:
+                        # Custom node data remains available in outputs.
+                        continue
+                    files.append(MediaFile(node_id, ref, self._http))
+        return Result(entry.outputs, files)
+
+
+def _workflow_path(path: str) -> bool:
+    return (
+        path.lower().endswith(".json")
+        and "\\" not in path
+        and "\0" not in path
+        and all(part not in ("", ".", "..") for part in path.split("/"))
+    )
 
 
 @dataclass(frozen=True)
@@ -91,24 +130,17 @@ class ComfyUI:
         )
         if response.status_code == 404 and response.text == "Directory not found":
             return []
-        paths = TypeAdapter(list[str]).validate_json(
-            response.raise_for_status().content
-        )
-        return sorted(path for path in paths if path.lower().endswith(".json"))
+        paths = _paths.validate_json(response.raise_for_status().content)
+        return sorted(path for path in paths if _workflow_path(path))
 
     def workflow(self, path: str) -> Document:
         """Read a saved graph as-is, relative to the workflows directory."""
-        if (
-            not path.lower().endswith(".json")
-            or "\\" in path
-            or "\0" in path
-            or any(part in ("", ".", "..") for part in path.split("/"))
-        ):
+        if not _workflow_path(path):
             raise ValueError(f"Invalid workflow path: {path!r}")
         # ComfyUI unquotes the route parameter again after aiohttp decodes it.
         file = quote("workflows/" + path.replace("%", "%25"), safe="")
         response = self._http.get(f"userdata/{file}").raise_for_status()
-        return TypeAdapter(dict[str, JsonValue]).validate_json(response.content)
+        return _document.validate_json(response.content)
 
     def submit(self, prompt: Document) -> Submission:
         """Queue an API-format prompt once. Never retry an ambiguous submission."""
@@ -119,21 +151,26 @@ class ComfyUI:
 
 @contextmanager
 def connect(
-    url: str = "http://127.0.0.1:8188", *, user: str | None = None, timeout: float = 30
+    url: str = "http://127.0.0.1:8188",
+    *,
+    user: str | None = None,
+    timeout: float = 30,
+    trust_env: bool = False,
 ) -> Generator[ComfyUI, None, None]:
     """Keep the connection pool open while using the client and its submissions."""
     base = httpx.URL(url)
     if (
         base.scheme not in ("http", "https")
         or not base.host
-        or base.query
-        or base.fragment
+        or base.userinfo
+        or "?" in url
+        or "#" in url
     ):
         raise ValueError(
-            "Expected an HTTP(S) ComfyUI base URL without query or fragment"
+            "Expected an HTTP(S) ComfyUI base URL without credentials, query or fragment"
         )
     headers = {"Comfy-User": user} if user is not None else {}
     with httpx.Client(
-        base_url=base, headers=headers, timeout=timeout, trust_env=False
+        base_url=base, headers=headers, timeout=timeout, trust_env=trust_env
     ) as http:
         yield ComfyUI(http)
