@@ -86,7 +86,11 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
         for kind in ("output", "temp")
     ]
     root = {"filename": "saved.png", "type": "output"}
-    outputs = {"4": {"images": [*refs, "custom", root]}, "5": {"text": ["ok"]}}
+    nested = [
+        {"filename": name, "type": "output"}
+        for name in ("batch/saved.png", r"batch\saved.png")
+    ]
+    outputs = {"4": {"images": [*refs, "custom", *nested, root]}, "5": {"text": ["ok"]}}
     entry: dict[str, object] = {
         "status": {"status_str": "success", "completed": True, "messages": []},
         "outputs": outputs,
@@ -148,6 +152,8 @@ def test_errors(server: tuple[ComfyUI, list[Exchange]]) -> None:
     [
         "https://user:password@example.org",
         "https://user:password#@example.org",
+        "http://example.org:0",
+        "https://example.org:65536",
         "file:///tmp",
         "http://",
         "https://example.org/comfy?",

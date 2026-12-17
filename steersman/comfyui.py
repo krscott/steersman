@@ -46,7 +46,8 @@ _document = TypeAdapter(dict[str, JsonValue], config=_response_config)
 
 
 class FileRef(BaseModel):
-    filename: Annotated[str, StringConstraints(min_length=1)]
+    # /view discards directories in filename. Only subfolder selects a directory.
+    filename: Annotated[str, StringConstraints(pattern=r"^[^/\\:\x00]+$")]
     subfolder: str = ""
     type: Literal["output", "temp", "input"]
 
@@ -164,9 +165,7 @@ def connect(
     trust_env: bool = False,
 ) -> Generator[ComfyUI, None, None]:
     """Keep the connection pool open while using the client and its submissions."""
-    invalid = (
-        "Expected an HTTP(S) ComfyUI base URL without credentials, query or fragment"
-    )
+    invalid = "Expected an HTTP(S) ComfyUI base URL with a valid port and without credentials, query or fragment"
     try:
         base = httpx.URL(url)
     except httpx.InvalidURL:
@@ -174,6 +173,7 @@ def connect(
     if (
         base.scheme not in ("http", "https")
         or not base.host
+        or (base.port is not None and not 1 <= base.port <= 65535)
         or base.userinfo
         or "?" in url
         or "#" in url
