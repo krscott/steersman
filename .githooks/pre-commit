@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# Check that the staged content is formatted, without changing any files.
+set -euo pipefail
+
+root=$(git rev-parse --show-toplevel)
+cd "$root"
+
+# Staged regular files, skipping deletions, symlinks and submodules.
+declare -a files=()
+while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+    read -r _ mode _ <<<"$meta"
+    case "$mode" in
+    100644 | 100755)
+        files+=("$path")
+        ;;
+    esac
+done < <(git diff --cached --raw --no-renames -z)
+
+if ((${#files[@]} == 0)); then
+    exit 0
+fi
+
+# Check a copy of the whole index, so partially staged files and
+# `git commit <path>` are checked as committed, and formatter settings and
+# first-party package detection match the repo.
+tmp=$(mktemp -d)
+trap 'rm -rf "$tmp"' EXIT
+git checkout-index -a --ignore-skip-worktree-bits --prefix="$tmp/"
+
+cd "$tmp"
+"$root/scripts/format.sh" --check -- "${files[@]}"
