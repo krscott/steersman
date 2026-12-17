@@ -126,7 +126,7 @@ def discover(root: Path) -> dict[Path, Entry]:
                     continue
                 record = parse_companion(path.read_bytes())
             except (OSError, ValueError, RecursionError, OverflowError) as error:
-                _LOG.debug("Skipping %s: %s", path, error)
+                _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
             output = record.extra.steersman_output
             original = path.with_suffix(output.original_suffix)

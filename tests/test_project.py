@@ -1,9 +1,9 @@
 import json
+import logging
 import os
 import subprocess
 import sys
 from pathlib import Path
-from typing import Any
 
 import pytest
 from PIL import Image
@@ -11,11 +11,49 @@ from PIL import Image
 from steersman.project import discover
 
 
+def _companion(suffix: str) -> str:
+    return json.dumps(
+        {
+            "version": 0.4,
+            "last_node_id": 1,
+            "last_link_id": 0,
+            "nodes": [
+                dict(
+                    id=1,
+                    type="Generate",
+                    pos=[0, 0],
+                    size=[1, 1],
+                    flags={},
+                    order=0,
+                    mode=0,
+                    properties={},
+                )
+            ],
+            "links": [],
+            "extra": {
+                "steersman_output": dict(
+                    version=1,
+                    original_suffix=suffix,
+                    batch_id="a",
+                    batch_size=1,
+                    batch_index=0,
+                    resolved_inputs={},
+                    seed=42,
+                    prompt={"1": {"class_type": "Generate", "inputs": {}}},
+                    models=[],
+                    tags=["trees"],
+                    favorite=False,
+                )
+            },
+        }
+    )
+
+
 @pytest.fixture
-def original(tmp_path: Path, snapshot: dict[str, Any]) -> Path:
+def original(tmp_path: Path) -> Path:
     album = tmp_path / "album"
     album.mkdir()
-    (album / "tree.2.json").write_text(json.dumps(snapshot))
+    (album / "tree.2.json").write_text(_companion(".png"))
     return album / "tree.2.png"
 
 
@@ -113,11 +151,8 @@ def test_recover_preview(tmp_path: Path, original: Path) -> None:
     assert preview.read_bytes() == b"foreign"
 
 
-def test_video_history(
-    tmp_path: Path, snapshot: dict[str, Any], caplog: pytest.LogCaptureFixture
-) -> None:
-    snapshot["extra"]["steersman_output"]["original_suffix"] = ".mp4"
-    (tmp_path / "movie.json").write_text(json.dumps(snapshot))
+def test_video_history(tmp_path: Path, caplog: pytest.LogCaptureFixture) -> None:
+    (tmp_path / "movie.json").write_text(_companion(".mp4"))
     movie = tmp_path / "movie.mp4"
     movie.touch()
     entry = discover(tmp_path)[movie]
@@ -132,3 +167,13 @@ def test_depth_preview(tmp_path: Path, original: Path) -> None:
     with Image.open(preview) as gray:
         assert gray.size == (512, 256)
         assert gray.getpixel((0, 0)) == (128, 128, 128, 255)
+
+
+def test_skipped_json_logs_only_path_and_reason(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    path = tmp_path / "unrelated.json"
+    path.write_text('{"version": 1, "token": "private-value"}')
+    with caplog.at_level(logging.DEBUG, logger="steersman.project"):
+        assert discover(tmp_path) == {}
+    assert caplog.messages == [f"Skipping {path}: ValidationError"]
