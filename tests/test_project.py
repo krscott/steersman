@@ -46,6 +46,7 @@ assert entry.companion.extra.steersman_output.tags == ['trees']
         check=True,
     )
     Image.new("RGB", (10, 20)).save(original)
+    os.utime(entry.preview, (1, 2))
     assert discover(tmp_path)[original].present
     with Image.open(entry.preview) as restored:
         assert restored.size == (10, 20)
@@ -122,3 +123,11 @@ def test_video_history(
     entry = discover(tmp_path)[movie]
     assert entry.present and entry.preview is None
     assert not caplog.records
+
+
+def test_depth_preview(tmp_path: Path, original: Path) -> None:
+    Image.new("I;16", (10, 10), 32896).save(original)
+    preview = discover(tmp_path)[original].preview
+    assert preview
+    with Image.open(preview) as gray:
+        assert gray.getpixel((0, 0)) == (128, 128, 128, 255)

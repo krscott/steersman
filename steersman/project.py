@@ -33,6 +33,13 @@ def _stat(path: Path) -> stat_result | None:
         return None
 
 
+def _revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None:
+    # Reading a cached image may change its access time.
+    if info is None:
+        return None
+    return info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns, info.st_ctime_ns
+
+
 def _preview(
     root: Path, original: Path, output: Output, source: stat_result | None
 ) -> Path | None:
@@ -70,7 +77,13 @@ def _preview(
             return existing
         with Image.open(original, formats=["PNG", "JPEG", "WEBP", "GIF"]) as image:
             image.thumbnail((_SIZE, _SIZE))
-            thumb = ImageOps.exif_transpose(image).convert("RGBA")
+            thumb = ImageOps.exif_transpose(image)
+            if thumb.mode == "I;16":
+                # Scale 16-bit grayscale to 8 bits. Pillow leaves one LUT type unknown.
+                thumb = thumb.point(  # pyright: ignore[reportUnknownMemberType]
+                    lambda value: value / 257
+                )
+            thumb = thumb.convert("RGBA")
         thumb.info.clear()
         info = PngInfo()
         info.add_text("steersman", key)
@@ -81,7 +94,7 @@ def _preview(
         with NamedTemporaryFile(dir=cache, delete_on_close=False) as temp:
             thumb.save(temp, format="PNG", pnginfo=info)
             temp.flush()
-            if _stat(path) != cached:
+            if _revision(_stat(path)) != _revision(cached):
                 raise ValueError(f"Preview changed during scan: {path}")
             Path(temp.name).replace(path)
         return path

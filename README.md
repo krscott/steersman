@@ -159,7 +159,8 @@ skip symlinks and ignore JSON files that fail companion validation. Pass a
 real directory as the root. Use a trusted tree where directories are not
 concurrently replaced during discovery.
 
-Keep the project's `.steersman-previews` directory with the project. Discovery
+Keep the reserved `.steersman-previews` directory with the project. Discovery
+skips this directory when looking for companions and
 creates it on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
 PNG previews up to 512 pixels per side, keyed by relative original path, batch
 ID and batch index. Rescanning refreshes previews when the original's size,
