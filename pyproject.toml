@@ -5,6 +5,7 @@ requires-python = ">=3.12"
 
 dependencies = [
     "fastapi~=0.141",
+    "httpx~=0.28.1",
     "pydantic~=2.13",
     "uvicorn~=0.51",
 ]
