@@ -59,7 +59,10 @@ def _record(graph: Document, output: Output) -> bytes:
     if not isinstance(extra, dict):
         raise ValueError("Expected a workflow extra object")
     data = json.dumps(
-        {**graph, "extra": {**extra, "steersman_output": output.model_dump()}},
+        {
+            **graph,
+            "extra": {**extra, "steersman_output": output.model_dump(warnings="error")},
+        },
         allow_nan=False,
         indent=2,
     ).encode()
@@ -149,13 +152,19 @@ def generate(
         raise NotADirectoryError(project)
     resolved, output = _resolve(client.workflow(workflow), export, overrides or {})
     submission = client.submit(resolved.prompt)
+    if submission.node_errors:
+        raise RuntimeError(
+            f"ComfyUI accepted prompt {submission.prompt_id} with node errors. "
+            "Check the queue and rejected outputs before submitting again."
+        )
     result = _wait(submission, polls)
     files = [file for file in result.files if file.ref.type != "input"]
+    # Execution order varies across branches. Keep each node's own image order.
+    files.sort(key=lambda file: file.node_id)
     if not files:
         raise ValueError("ComfyUI returned no output or temporary image files")
 
     directory = project / output.batch_id
-    directory.mkdir()
     originals: list[Path] = []
     output.batch_size = len(files)
     for index, file in enumerate(files):
@@ -164,6 +173,8 @@ def generate(
         output.batch_index = index
         original = directory / f"{index}{output.original_suffix}"
         record = _record(resolved.workflow, output)
+        if index == 0:
+            directory.mkdir()
         with ExitStack() as rollback:
             for path, content in ((original, data), (companion_path(original), record)):
                 with path.open("xb") as stream:

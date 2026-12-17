@@ -176,17 +176,23 @@ The exporter must use the target frontend and node definitions to validate
 and apply named changes, retain saved defaults and return an `Export` with
 the resolved editable graph, matching API prompt, model references with known
 sources and available component versions. The backend checks the exported
-form and named prompt values before submission. It records all form values
+form and named prompt values before submission. Every field must survive
+export, so bypassing an annotated node can prevent submission.
+The backend records all form values
 in `resolved_inputs` and uses an empty object for unannotated workflows.
 The full prompt holds the actual inputs in both cases.
 
 Generation checks only the submitted prompt, up to 600 history requests by
 default, one second apart. Check ComfyUI before resubmitting after a timeout
-or connection failure. The job may still run.
+or connection failure. The job may still run. If ComfyUI accepts the prompt
+with node errors, generation raises with the prompt ID and leaves any partial
+results on the server. Steersman cannot resume collection after a timeout
+or disconnect.
 
-The returned paths follow history order for output and temporary images,
-excluding input references. Each batch gets a fresh directory. File suffixes
-come from the downloaded PNG, JPEG, WebP or GIF data. A failure stops the
+Generation orders output and temporary images by node ID as text, preserving
+each node's image order and excluding input references. Each batch gets a
+fresh directory. File suffixes come from the downloaded PNG, JPEG, WebP or
+GIF data. Only the first frame is decoded for validation. A failure stops the
 batch and leaves completed pairs with their original indices and batch size.
 
 ## Companion JSON

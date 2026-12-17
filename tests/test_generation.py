@@ -238,3 +238,56 @@ def test_partial_batch(
     output = entry.companion.extra.steersman_output
     assert entry.present
     assert (output.batch_index, output.batch_size) == (0, 2)
+
+
+def test_partial_acceptance(
+    server: Server, tmp_path: Path, expected_prompt: Document
+) -> None:
+    client, script = server
+    script.extend(
+        [
+            (GET, 200, WORKFLOW.read_bytes()),
+            (
+                "POST /comfy/prompt",
+                200,
+                b'{"prompt_id":"mine","node_errors":{"9":"private"}}',
+            ),
+        ]
+    )
+    with pytest.raises(RuntimeError, match="mine") as error:
+        generate(
+            tmp_path,
+            client,
+            "example.json",
+            lambda g, f, v: Export(g, expected_prompt, [], {}),
+        )
+    assert "private" not in str(error.value)
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("order", [("9", "7"), ("7", "9")])
+def test_stable_positions(
+    server: Server, tmp_path: Path, expected_prompt: Document, order: tuple[str, str]
+) -> None:
+    client, script = server
+    response = json.loads(history())
+    kinds = {"9": "temp", "7": "output"}
+    response["mine"]["outputs"] = {
+        key: {"images": [{"filename": "same.png", "type": kinds[key]}]} for key in order
+    }
+    script.extend(
+        [
+            (GET, 200, WORKFLOW.read_bytes()),
+            POST,
+            (HISTORY, 200, json.dumps(response).encode()),
+            view("output", image_bytes("PNG")),
+            view("temp", image_bytes("JPEG")),
+        ]
+    )
+    paths = generate(
+        tmp_path,
+        client,
+        "example.json",
+        lambda g, f, v: Export(g, expected_prompt, [], {}),
+    )
+    assert [p.suffix for p in paths] == [".png", ".jpg"]
