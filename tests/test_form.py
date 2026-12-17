@@ -93,7 +93,20 @@ def test_errors_hide_saved_values(graph: dict[str, Any], field: dict[str, Any]) 
         read_form(graph)
     assert "private prompt" not in str(error.value)
 
+    graph["nodes"].pop()
     field["kind"] = "private value"
     with pytest.raises(ValueError, match="kind") as error:
         read_form(graph)
     assert "private value" not in str(error.value)
+
+
+def test_links_are_local_to_the_node(
+    graph: dict[str, Any], field: dict[str, Any]
+) -> None:
+    graph["extra"]["steersman"] = dict(version=1, fields=[field])
+    graph["nodes"][0]["inputs"] = [{"name": "width", "link": 0}]
+    graph["nodes"][1]["inputs"].append({"name": "width", "link": None})
+    assert read_form(graph) is not None
+    field["node_id"] = 2
+    with pytest.raises(ValueError, match="linked input"):
+        read_form(graph)

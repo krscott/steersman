@@ -1,6 +1,6 @@
 """Read optional form metadata without rewriting the editable workflow."""
 
-from collections import defaultdict
+from collections import Counter
 from typing import Literal, Self
 
 # One Field overload has an untyped default argument.
@@ -69,20 +69,23 @@ def read_form(workflow: Document) -> Form | None:
 
     form = Form.model_validate(extra["steersman"])
     graph = _Graph.model_validate(workflow, strict=True)
-    nodes: defaultdict[str, list[_Node]] = defaultdict(list)
+    counts: Counter[str] = Counter()
+    linked: set[tuple[str, str]] = set()
     for node in graph.nodes:
-        nodes[str(node.id)].append(node)
+        node_id = str(node.id)
+        counts[node_id] += 1
+        for socket in node.inputs:
+            if socket.link is not None:
+                linked.add((node_id, socket.name))
 
     for field in form.fields:
         target = str(field.node_id)
-        matches = nodes[target]
-        if len(matches) != 1:
+        if counts[target] != 1:
             raise ValueError(
-                f"Field {field.key!r} needs exactly one node {target!r}, found {len(matches)}"
+                f"Field {field.key!r} needs exactly one node {target!r}, found {counts[target]}"
             )
-        for socket in matches[0].inputs:
-            if socket.name == field.input and socket.link is not None:
-                raise ValueError(
-                    f"Field {field.key!r} targets linked input {field.input!r}"
-                )
+        if (target, field.input) in linked:
+            raise ValueError(
+                f"Field {field.key!r} targets linked input {field.input!r}"
+            )
     return form
