@@ -15,6 +15,29 @@ a trusted machine. Other local users can reach the server.
 The shell shows the directory name. It doesn't initialize, scan, modify or
 serve the directory's contents.
 
+## ComfyUI client
+
+Use `steersman.comfyui.connect()` with a running ComfyUI server. It defaults to
+`http://127.0.0.1:8188`. Pass a trusted HTTP(S) base URL for a remote server
+and an optional ComfyUI user ID for multi-user storage.
+
+```python
+from steersman.comfyui import connect
+
+with connect("https://example.org/comfy", user="artist") as client:
+    paths = client.workflows()
+    if paths:
+        graph = client.workflow(paths[0])
+```
+
+Saved graphs stay in ComfyUI. Supply an executable API-format prompt separately
+to `job = client.submit(prompt)` inside the same context. Check `job.node_errors`
+for rejected nodes. Each `job.result()` checks only that prompt and returns
+node outputs and image bytes in memory. Missing history returns `None` while
+pending or after eviction, so bound polling time. Execution failures raise
+`ExecutionError`. HTTP errors propagate through HTTPX. A timed-out submission
+may already be queued.
+
 ## Development
 
 Run `nix develop -c just run [directory]` from the checkout to install locked

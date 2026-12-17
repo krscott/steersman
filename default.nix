@@ -6,6 +6,7 @@
   pythonOlder,
   pytestCheckHook,
   fastapi,
+  httpx,
   pydantic,
   uvicorn,
   setuptools,
@@ -31,6 +32,7 @@ buildPythonPackage {
 
   propagatedBuildInputs = [
     fastapi
+    httpx
     pydantic
     uvicorn
   ];
