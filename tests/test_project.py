@@ -74,7 +74,6 @@ def test_restart(tmp_path: Path, original: Path) -> None:
             """
 from pathlib import Path
 import sys
-from steersman.lib import create_app
 from steersman.project import discover
 root, original, preview = map(Path, sys.argv[1:])
 entry = discover(root)[original]
@@ -183,7 +182,17 @@ def test_skipped_json_logs_only_path_and_reason(
     assert caplog.messages == [f"Skipping {path}: ValidationError"]
 
 
-def test_gallery(tmp_path: Path, original: Path) -> None:
+def test_gallery(
+    tmp_path: Path,
+    original: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
+    companion = original.with_suffix(".json")
+    record = json.loads(companion.read_text())
+    record["extra"]["steersman_output"]["resolved_inputs"] = {"path": "🌲\udcff"}
+    companion.write_text(json.dumps(record))
     Image.new("RGB", (800, 600)).save(original)
     unrelated = tmp_path / "private.png"
     Image.new("RGB", (10, 10)).save(unrelated)
@@ -200,6 +209,7 @@ def test_gallery(tmp_path: Path, original: Path) -> None:
         async with client() as app:
             (item,) = (await app.get("/api/project")).json()["images"]
             assert item["name"] == "album/tree.2.png"
+            assert json.loads(item["inputs"]) == {"path": "🌲\udcff"}
             assert item["seed"] == "42" and item["tags"] == ["trees"]
             assert (await app.get(item["original"])).content == original.read_bytes()
             preview = await app.get(item["preview"])

@@ -10,8 +10,8 @@
 </script>
 
 <div class:full>
-  {#if full && original && !failed}
-    <img src={original} alt={name} onerror={() => failed = true} />
+  {#if original && !failed && (full || !preview || previewFailed)}
+    <img src={original} alt={full ? name : ''} loading={full ? 'eager' : 'lazy'} onerror={() => failed = true} />
   {:else if preview && !previewFailed}
     <img src={preview} alt={full ? name : ''} loading={full ? 'eager' : 'lazy'}
       onerror={() => previewFailed = true} />

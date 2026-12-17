@@ -2,7 +2,6 @@ import json
 import os
 import secrets
 import stat
-from io import BytesIO
 from pathlib import Path
 
 from fastapi import FastAPI, HTTPException, Response
@@ -75,7 +74,9 @@ def create_app(directory: Path) -> FastAPI:
                 preview=register(entry.preview),
                 batch=f"{output.batch_id} · {output.batch_index + 1} of {output.batch_size}",
                 seed=_seed(output.seed),
-                inputs=json.dumps(output.resolved_inputs, indent=2, ensure_ascii=False),
+                inputs=json.dumps(output.resolved_inputs, indent=2, ensure_ascii=False)
+                .encode("utf-8", "backslashreplace")
+                .decode(),
                 models=[model.name for model in output.models],
                 tags=output.tags,
                 favorite=output.favorite,
@@ -101,12 +102,15 @@ def create_app(directory: Path) -> FastAPI:
                     or saved.st_ctime_ns != current.st_ctime_ns
                 ):
                     raise HTTPException(404)
+                with Image.open(
+                    stream, formats=["PNG", "JPEG", "GIF", "WEBP"]
+                ) as decoded:
+                    media_type = Image.MIME[decoded.format or ""]
+                    decoded.verify()
+                stream.seek(0)
                 data = stream.read()
-            with Image.open(
-                BytesIO(data), formats=["PNG", "JPEG", "GIF", "WEBP"]
-            ) as decoded:
-                media_type = Image.MIME[decoded.format or ""]
-                decoded.verify()
+                if os.fstat(stream.fileno()).st_ctime_ns != saved.st_ctime_ns:
+                    raise HTTPException(404)
         except Exception:
             # Pillow plugins raise different exceptions on malformed images.
             raise HTTPException(404) from None

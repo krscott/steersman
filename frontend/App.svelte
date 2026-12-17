@@ -25,11 +25,24 @@
   let open = $state(false)
   let count = $state(0)
 
+  function select(next: number) {
+    if (next < 0 || next >= count) return
+    index = next
+    viewer?.scrollTo(0, 0)
+  }
+
+  function show(i: number, length: number) {
+    count = length
+    open = true
+    viewer?.showModal()
+    select(i)
+  }
+
   function navigate(event: KeyboardEvent) {
     if (!viewer?.open) return
     if (event.altKey || event.ctrlKey || event.metaKey) return
-    if (event.key === 'ArrowLeft' && index > 0) index--
-    if (event.key === 'ArrowRight' && index + 1 < count) index++
+    if (event.key === 'ArrowLeft') select(index - 1)
+    if (event.key === 'ArrowRight') select(index + 1)
   }
 </script>
 
@@ -43,7 +56,7 @@
     <p>{images.length} {images.length === 1 ? 'image' : 'images'}</p>
     <div class="grid">
       {#each images as item, i}
-        <button class="tile" onclick={() => { index = i; count = images.length; open = true; viewer?.showModal() }}>
+        <button class="tile" onclick={() => show(i, images.length)}>
           <Picture {...item} />
           <strong>{item.name}</strong>
           {#if !item.original}<span>Original missing</span>{/if}
@@ -52,9 +65,9 @@
     </div>
     <dialog onclose={() => open = false} bind:this={viewer} aria-label="Image viewer">
       <nav>
-        <button disabled={index === 0} onclick={() => index--}>← Previous</button>
+        <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
         <small aria-live="polite">{index + 1} / {images.length}</small>
-        <button disabled={index === images.length - 1} onclick={() => index++}>Next →</button>
+        <button aria-disabled={index === images.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <button onclick={() => viewer?.close()}>Close</button>
       </nav>
       {#if open}{#key index}
@@ -98,9 +111,9 @@
   p { color: #bbc0ca }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 1rem; margin-top: 2rem }
   button { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
-  button:hover:enabled { background: #353c45 }
+  button:hover:not([aria-disabled=true]) { background: #353c45 }
   button:focus-visible { outline: 3px solid #93dbcc }
-  button:disabled { color: #929aa5; cursor: default }
+  button[aria-disabled=true] { color: #929aa5; cursor: default }
   .tile { text-align: left; display: flex; flex-direction: column; gap: .5rem }
   span { color: #ffcf89; font-size: .9rem }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
