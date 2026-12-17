@@ -1,91 +1,92 @@
-"""Regression tests for the installed Nix executable, selected explicitly by path."""
+"""Run against the editable command or the installed Nix executable."""
 
+import json
 import os
+import re
 import subprocess
+import sys
 from pathlib import Path
+from threading import Timer
+from urllib.error import HTTPError
+from urllib.request import ProxyHandler, build_opener
 
 import pytest
 
 pytestmark = pytest.mark.integration
 
 
-@pytest.fixture
-def nix_cli() -> Path:
+@pytest.mark.parametrize(
+    "name",
+    [
+        None,
+        "my project",
+        pytest.param(
+            "bad\udcff",
+            marks=pytest.mark.skipif(
+                sys.platform != "linux", reason="Linux byte filenames"
+            ),
+        ),
+    ],
+)
+def test_project(tmp_path: Path, name: str | None) -> None:
     executable = os.environ.get("STEERSMAN_NIX_EXECUTABLE")
-    if executable is None:
-        pytest.skip("Set STEERSMAN_NIX_EXECUTABLE to the installed Nix command")
-    path = Path(executable)
-    assert path.is_absolute() and path.is_file(), f"Invalid Nix executable: {path}"
-    return path
-
-
-@pytest.fixture
-def cli_env() -> dict[str, str]:
     env = os.environ.copy()
-    for name in (
-        "STEERSMAN_VERBOSE",
-        "PYTHONPATH",
-        "PYTHONHOME",
-        "PYTHON_DOTENV_DISABLED",
-    ):
-        env.pop(name, None)
-    return env
+    if executable:
+        for module in ("fastapi", "sitecustomize"):
+            (tmp_path / f"{module}.py").write_text(
+                'raise RuntimeError("Imported caller module")'
+            )
+        env.update(PYTHONPATH=str(tmp_path), PYTHONHOME=str(tmp_path / "missing"))
+    elif not (Path(__file__).parents[1] / "steersman/static/index.html").exists():
+        pytest.skip("Run just frontend to build the editable command's web assets")
 
-
-@pytest.mark.parametrize("module", ["dotenv", "sitecustomize"])
-@pytest.mark.parametrize("args", [["--help"], ["Alice"]])
-def test_caller_pythonpath(
-    nix_cli: Path, cli_env: dict[str, str], tmp_path: Path, module: str, args: list[str]
-) -> None:
-    (tmp_path / f"{module}.py").write_text(
-        'raise RuntimeError("Imported caller module")\n'
-    )
-    cli_env["PYTHONPATH"] = str(tmp_path)
-    result = subprocess.run(
-        [str(nix_cli), *args], cwd=tmp_path, env=cli_env, capture_output=True, text=True
-    )
-    assert result.returncode == 0, result.stderr
-    if args == ["--help"]:
-        assert "usage:" in result.stdout
-    else:
-        assert result.stdout == "Hello, Alice!\n"
-    assert result.stderr == ""
-
-
-def test_caller_pythonhome(
-    nix_cli: Path, cli_env: dict[str, str], tmp_path: Path
-) -> None:
-    cli_env["PYTHONHOME"] = str(tmp_path / "missing-python")
-    result = subprocess.run(
-        [str(nix_cli)], cwd=tmp_path, env=cli_env, capture_output=True, text=True
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "Hello, World!\n"
-    assert result.stderr == ""
-
-
-@pytest.mark.parametrize("settings", ["environment", "dotenv", "override"])
-def test_application_settings(
-    nix_cli: Path, cli_env: dict[str, str], tmp_path: Path, settings: str
-) -> None:
-    (tmp_path / "dotenv.py").write_text(
-        'raise RuntimeError("Imported caller dotenv")\n'
-    )
-    cli_env["PYTHONPATH"] = str(tmp_path)
-    cli_env["PYTHONHOME"] = str(tmp_path / "missing-python")
-    if settings in {"dotenv", "override"}:
-        (tmp_path / ".env").write_text("STEERSMAN_VERBOSE=1\n")
-    if settings == "environment":
-        cli_env["STEERSMAN_VERBOSE"] = "1"
-    elif settings == "override":
-        cli_env["STEERSMAN_VERBOSE"] = "0"
-    result = subprocess.run(
-        [str(nix_cli), "Alice"],
-        cwd=tmp_path,
-        env=cli_env,
-        capture_output=True,
-        text=True,
-    )
-    assert result.returncode == 0, result.stderr
-    assert result.stdout == "Hello, Alice!\n"
-    assert result.stderr == ("" if settings == "override" else "Greeting user...\n")
+    project = tmp_path / name if name else tmp_path
+    project.mkdir(exist_ok=True)
+    secret = project / "private.txt"
+    secret.write_text("private")
+    before = set(project.iterdir())
+    command = [executable or "steersman"]
+    if name:
+        command.append(project.name)
+    client = build_opener(ProxyHandler({}))
+    with subprocess.Popen(
+        command, cwd=tmp_path, env=env, stderr=subprocess.PIPE, text=True
+    ) as server:
+        deadline = Timer(20, server.kill)
+        deadline.start()
+        try:
+            assert server.stderr
+            logs = ""
+            for line in server.stderr:
+                logs += line
+                match = re.search(r"http://127\.0\.0\.1:\d+", line)
+                if match:
+                    url = match.group()
+                    deadline.cancel()
+                    break
+            else:
+                pytest.fail(logs)
+            with client.open(url, timeout=5) as response:
+                html = response.read().decode()
+                assert "<title>Steersman</title>" in html
+                script = re.search(r'src="(/assets/[^"]+\.js)"', html)
+                assert script
+            with client.open(url + script.group(1), timeout=5) as response:
+                assert b"/api/project" in response.read()
+            with client.open(url + "/api/project", timeout=5) as response:
+                assert json.load(response) == {
+                    "name": project.name.replace("\udcff", "�")
+                }
+            with pytest.raises(HTTPError) as error:
+                client.open(url + "/private.txt", timeout=5)
+            assert error.value.code == 404
+        finally:
+            deadline.cancel()
+            server.terminate()
+            try:
+                server.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                server.kill()
+                raise
+    assert set(project.iterdir()) == before
+    assert secret.read_text() == "private"

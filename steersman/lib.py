@@ -1,19 +1,28 @@
-import logging
-from dataclasses import dataclass
+import os
+from pathlib import Path
 
-log = logging.getLogger(__name__)
+from fastapi import FastAPI
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
+from fastapi.staticfiles import StaticFiles
+from pydantic import BaseModel
+
+STATIC = Path(__file__).with_name("static")
 
 
-@dataclass(kw_only=True, frozen=True)
-class Options:
+class Project(BaseModel):
     name: str
 
 
-def greet(opts: Options) -> None:
-    """Print a greeting message.
+def create_app(directory: Path) -> FastAPI:
+    app = FastAPI(openapi_url=None)
+    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
 
-    Args:
-        name: The name of the person to greet.
-    """
-    log.debug("Greeting user...")
-    print(f"Hello, {opts.name}!")
+    @app.get("/api/project")
+    def project() -> Project:
+        label = os.fsencode(directory.name or directory.anchor).decode(
+            "utf-8", "replace"
+        )
+        return Project(name=label)
+
+    app.mount("/", StaticFiles(directory=STATIC, html=True))
+    return app

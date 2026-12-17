@@ -3,7 +3,11 @@ set positional-arguments
 default:
     just --list
 
-run *args:
+frontend:
+    npm --prefix frontend ci
+    npm --prefix frontend run build -- --outDir ../steersman/static --emptyOutDir
+
+run *args: frontend
     steersman "$@"
 
 test *args:
@@ -13,7 +17,7 @@ lint:
     python -m mypy .
     pyright
 
-check: lint test
+check: frontend lint test
 
 # Format files, or all tracked files when none are given.
 [no-cd]
