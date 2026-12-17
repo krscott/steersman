@@ -1,9 +1,26 @@
+import sys
+from pathlib import Path
+
 import pytest
 
-from steersman.lib import Options, greet
+from steersman.__main__ import main
 
 
-def test_greet(capsys: pytest.CaptureFixture[str]) -> None:
-    greet(Options(name="World"))
-    captured = capsys.readouterr()
-    assert "Hello, World!" in captured.out
+@pytest.mark.parametrize("kind", ["missing", "file", "empty"])
+def test_invalid_directory(
+    kind: str,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    path = tmp_path / kind
+    if kind == "file":
+        path.touch()
+    monkeypatch.setattr(
+        sys, "argv", ["steersman", "" if kind == "empty" else str(path)]
+    )
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert repr("" if kind == "empty" else str(path)) in capsys.readouterr().err
+    assert not (tmp_path / "missing").exists()
