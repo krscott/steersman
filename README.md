@@ -22,7 +22,7 @@ frontend dependencies, check and build the Svelte shell, and start the server.
 Use `just frontend` after UI edits and `just check` for frontend and Python checks.
 Build the frontend before creating a wheel with pip.
 
-Update dependencies
+Update Nix inputs
 ```
 nix flake update
 ```

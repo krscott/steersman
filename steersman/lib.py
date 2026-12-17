@@ -1,9 +1,10 @@
+import os
 from pathlib import Path
 
 from fastapi import FastAPI
+from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel
-from starlette.middleware.trustedhost import TrustedHostMiddleware
 
 STATIC = Path(__file__).with_name("static")
 
@@ -18,7 +19,10 @@ def create_app(directory: Path) -> FastAPI:
 
     @app.get("/api/project")
     def project() -> Project:
-        return Project(name=directory.name or directory.anchor)
+        label = os.fsencode(directory.name or directory.anchor).decode(
+            "utf-8", "replace"
+        )
+        return Project(name=label)
 
     app.mount("/", StaticFiles(directory=STATIC, html=True))
     return app

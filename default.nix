@@ -44,15 +44,10 @@ buildPythonPackage {
     pytestCheckHook
   ];
 
-  # Skip integration tests during build (they require the installed executable)
+  # Skip integration tests during build (they launch the installed CLI)
   disabledTestMarks = [ "integration" ];
-
-  # pythonImportsCheck = [ "steersman" ];
 
   meta = {
     mainProgram = "steersman";
-    # description = "A short description of my application";
-    # homepage = "https://github.com";
-    # license = lib.licenses.mit;
   };
 }
