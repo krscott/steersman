@@ -1,0 +1,5 @@
+{
+  "private": true,
+  "scripts": { "test": "node conversion.test.mjs" },
+  "devDependencies": { "playwright-core": "1.66.0" }
+}
