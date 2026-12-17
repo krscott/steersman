@@ -110,3 +110,15 @@ def test_recover_preview(tmp_path: Path, original: Path) -> None:
     Image.new("RGB", (100, 100)).save(original)
     assert discover(tmp_path)[original].preview is None
     assert preview.read_bytes() == b"foreign"
+
+
+def test_video_history(
+    tmp_path: Path, snapshot: dict[str, Any], caplog: pytest.LogCaptureFixture
+) -> None:
+    snapshot["extra"]["steersman_output"]["original_suffix"] = ".mp4"
+    (tmp_path / "movie.json").write_text(json.dumps(snapshot))
+    movie = tmp_path / "movie.mp4"
+    movie.touch()
+    entry = discover(tmp_path)[movie]
+    assert entry.present and entry.preview is None
+    assert not caplog.records

@@ -36,6 +36,8 @@ def _stat(path: Path) -> stat_result | None:
 def _preview(
     root: Path, original: Path, output: Output, source: stat_result | None
 ) -> Path | None:
+    if original.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+        return None
     cache = root / _CACHE
     identity = json.dumps(
         [str(original.relative_to(root)), output.batch_id, output.batch_index]
@@ -55,8 +57,8 @@ def _preview(
                 if saved.info.get("steersman") != key or max(saved.size) > _SIZE:
                     raise ValueError(f"Unexpected preview file {path}")
                 try:
-                    saved.load()
-                except OSError:
+                    saved.verify()
+                except (OSError, SyntaxError):
                     _LOG.warning("Damaged preview %s", path)
                 else:
                     existing = path
@@ -83,9 +85,9 @@ def _preview(
                 raise ValueError(f"Preview changed during scan: {path}")
             Path(temp.name).replace(path)
         return path
-    except Exception:
+    except Exception as error:
         # Image plugins can raise format-specific exceptions for damaged data.
-        _LOG.warning("Cannot preview %s", original, exc_info=True)
+        _LOG.warning("Cannot preview %s: %s", original, error)
         return existing
 
 
