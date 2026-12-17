@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -5,9 +6,11 @@ import subprocess
 import sys
 from pathlib import Path
 
+import httpx
 import pytest
 from PIL import Image
 
+from steersman.lib import create_app
 from steersman.project import discover
 
 
@@ -71,6 +74,7 @@ def test_restart(tmp_path: Path, original: Path) -> None:
             """
 from pathlib import Path
 import sys
+from steersman.lib import create_app
 from steersman.project import discover
 root, original, preview = map(Path, sys.argv[1:])
 entry = discover(root)[original]
@@ -177,3 +181,46 @@ def test_skipped_json_logs_only_path_and_reason(
     with caplog.at_level(logging.DEBUG, logger="steersman.project"):
         assert discover(tmp_path) == {}
     assert caplog.messages == [f"Skipping {path}: ValidationError"]
+
+
+def test_gallery(tmp_path: Path, original: Path) -> None:
+    Image.new("RGB", (800, 600)).save(original)
+    unrelated = tmp_path / "private.png"
+    Image.new("RGB", (10, 10)).save(unrelated)
+    (tmp_path / "private.json").write_text("private")
+    (tmp_path / "video.json").write_text(_companion(".mp4"))
+
+    def client() -> httpx.AsyncClient:
+        return httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path)),
+            base_url="http://127.0.0.1",
+        )
+
+    async def check() -> None:
+        async with client() as app:
+            (item,) = (await app.get("/api/project")).json()["images"]
+            assert item["name"] == "album/tree.2.png"
+            assert item["seed"] == "42" and item["tags"] == ["trees"]
+            assert (await app.get(item["original"])).content == original.read_bytes()
+            preview = await app.get(item["preview"])
+            assert preview.headers["content-type"] == "image/png"
+            for path in [
+                "/private.png",
+                "/api/images/private.png",
+                "/album/tree.2.json",
+            ]:
+                assert (await app.get(path)).status_code == 404
+            original.unlink()
+            original.symlink_to(unrelated)
+            assert (await app.get(item["original"])).status_code == 404
+        async with client() as restarted:
+            (missing,) = (await restarted.get("/api/project")).json()["images"]
+            assert missing["original"] is None
+            assert (await restarted.get(missing["preview"])).content == preview.content
+        original.unlink()
+        original.write_text("<html>private</html>")
+        async with client() as broken:
+            (record,) = (await broken.get("/api/project")).json()["images"]
+            assert (await broken.get(record["original"])).status_code == 404
+
+    asyncio.run(check())

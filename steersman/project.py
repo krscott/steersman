@@ -17,6 +17,7 @@ from steersman.companion import Companion, Output, parse_companion
 _LOG = logging.getLogger(__name__)
 _CACHE = ".steersman-previews"
 _SIZE = 512
+IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
 
 @dataclass(frozen=True)
@@ -43,7 +44,7 @@ def _revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None
 def _preview(
     root: Path, original: Path, output: Output, source: stat_result | None
 ) -> Path | None:
-    if original.suffix.lower() not in {".png", ".jpg", ".jpeg", ".webp", ".gif"}:
+    if original.suffix.lower() not in IMAGE_SUFFIXES:
         return None
     cache = root / _CACHE
     identity = json.dumps(
