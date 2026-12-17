@@ -28,7 +28,7 @@
           overlays = [ localOverlay ];
         };
 
-        pythonDev = pkgs.python3.pkgs.py-start.pythonModule.withPackages (
+        pythonDev = pkgs.python3.pkgs.steersman.pythonModule.withPackages (
           ps:
           with ps;
           [
@@ -37,8 +37,8 @@
             mypy
             pytest
           ]
-          ++ pkgs.py-start.propagatedBuildInputs
-          ++ pkgs.py-start.nativeBuildInputs
+          ++ pkgs.steersman.propagatedBuildInputs
+          ++ pkgs.steersman.nativeBuildInputs
         );
 
         mkApp = text: {
@@ -60,17 +60,17 @@
       in
       {
         packages = {
-          inherit (pkgs) py-start;
-          default = pkgs.py-start;
+          inherit (pkgs) steersman;
+          default = pkgs.steersman;
         };
 
         checks = {
           python-minimum = pkgs.python312.pkgs.callPackage ./default.nix { };
           nix-cli =
-            pkgs.runCommand "py-start-nix-cli-tests"
+            pkgs.runCommand "steersman-nix-cli-tests"
               {
                 nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.pytest ])) ];
-                PYSTART_NIX_EXECUTABLE = "${pkgs.py-start}/bin/pystart";
+                STEERSMAN_NIX_EXECUTABLE = "${pkgs.steersman}/bin/steersman";
               }
               ''
                 python -m pytest -c ${./pyproject.toml} ${./tests/test_nix_cli.py}
@@ -80,7 +80,7 @@
 
         devShells = {
           default = pkgs.mkShell {
-            inputsFrom = [ pkgs.py-start ];
+            inputsFrom = [ pkgs.steersman ];
             nativeBuildInputs = [
               pythonDev
               pkgs.pyright

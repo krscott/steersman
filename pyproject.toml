@@ -1,5 +1,5 @@
 [project]
-name = "py-start"
+name = "steersman"
 version = "0.1.0"
 requires-python = ">=3.12"
 
@@ -18,17 +18,17 @@ dev = [
 ]
 
 [project.scripts]
-pystart = "py_start.__main__:main"
+steersman = "steersman.__main__:main"
 
 [build-system]
 requires = ["setuptools >= 61.2"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]
-packages = ["py_start"]
+packages = ["steersman"]
 
 [tool.setuptools.package-data]
-"py_start" = ["py.typed"]
+"steersman" = ["py.typed"]
 
 [tool.isort]
 profile = "black"

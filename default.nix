@@ -8,7 +8,7 @@
   setuptools,
 }:
 buildPythonPackage {
-  name = "py-start";
+  name = "steersman";
   src = lib.cleanSource ./.;
   pyproject = true;
   disabled = pythonOlder "3.12";
@@ -22,7 +22,7 @@ buildPythonPackage {
 
   # Isolate the CLI before Python fixup adds the packaged dependency paths.
   postInstall = ''
-    sed -i '1s/$/ -I/' "$out/bin/pystart"
+    sed -i '1s/$/ -I/' "$out/bin/steersman"
   '';
 
   nativeCheckInputs = [
@@ -32,10 +32,10 @@ buildPythonPackage {
   # Skip integration tests during build (they require the installed executable)
   disabledTestMarks = [ "integration" ];
 
-  # pythonImportsCheck = [ "py_start" ];
+  # pythonImportsCheck = [ "steersman" ];
 
   meta = {
-    mainProgram = "pystart";
+    mainProgram = "steersman";
     # description = "A short description of my application";
     # homepage = "https://github.com";
     # license = lib.licenses.mit;

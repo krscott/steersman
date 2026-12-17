@@ -13,7 +13,7 @@ import pytest
 def test_cli_basic_argument() -> None:
     """Test CLI with a basic name argument."""
     result = subprocess.run(
-        ["pystart", "Alice"],
+        ["steersman", "Alice"],
         capture_output=True,
         text=True,
     )
@@ -25,7 +25,7 @@ def test_cli_basic_argument() -> None:
 def test_cli_default_name() -> None:
     """Test CLI with no arguments uses default name."""
     result = subprocess.run(
-        ["pystart"],
+        ["steersman"],
         capture_output=True,
         text=True,
     )
@@ -37,7 +37,7 @@ def test_cli_default_name() -> None:
 def test_cli_verbose_flag() -> None:
     """Test CLI with --verbose flag shows debug output."""
     result = subprocess.run(
-        ["pystart", "--verbose", "Bob"],
+        ["steersman", "--verbose", "Bob"],
         capture_output=True,
         text=True,
     )
@@ -50,7 +50,7 @@ def test_cli_verbose_flag() -> None:
 def test_cli_verbose_short_flag() -> None:
     """Test CLI with -v short flag shows debug output."""
     result = subprocess.run(
-        ["pystart", "-v", "Charlie"],
+        ["steersman", "-v", "Charlie"],
         capture_output=True,
         text=True,
     )
@@ -61,11 +61,11 @@ def test_cli_verbose_short_flag() -> None:
 
 @pytest.mark.integration
 def test_cli_verbose_env_var() -> None:
-    """Test CLI with PYSTART_VERBOSE environment variable."""
+    """Test CLI with STEERSMAN_VERBOSE environment variable."""
     env = os.environ.copy()
-    env["PYSTART_VERBOSE"] = "1"
+    env["STEERSMAN_VERBOSE"] = "1"
     result = subprocess.run(
-        ["pystart", "David"],
+        ["steersman", "David"],
         capture_output=True,
         text=True,
         env=env,
@@ -77,11 +77,11 @@ def test_cli_verbose_env_var() -> None:
 
 @pytest.mark.integration
 def test_cli_verbose_env_var_false() -> None:
-    """Test that PYSTART_VERBOSE=0 does not enable debug output."""
+    """Test that STEERSMAN_VERBOSE=0 does not enable debug output."""
     env = os.environ.copy()
-    env["PYSTART_VERBOSE"] = "0"
+    env["STEERSMAN_VERBOSE"] = "0"
     result = subprocess.run(
-        ["pystart", "David"],
+        ["steersman", "David"],
         capture_output=True,
         text=True,
         env=env,
@@ -96,9 +96,9 @@ def test_cli_flag_overrides_env_var() -> None:
     """Test that command line flag works even when env var is not set."""
     env = os.environ.copy()
     # Ensure the env var is not set
-    env.pop("PYSTART_VERBOSE", None)
+    env.pop("STEERSMAN_VERBOSE", None)
     result = subprocess.run(
-        ["pystart", "--verbose", "Eve"],
+        ["steersman", "--verbose", "Eve"],
         capture_output=True,
         text=True,
         env=env,
