@@ -1,0 +1,189 @@
+"""Run one saved workflow and keep its image batch in a project."""
+
+import json
+import stat
+import time
+from collections.abc import Callable
+from contextlib import ExitStack
+from copy import deepcopy
+from dataclasses import dataclass
+from io import BytesIO
+from pathlib import Path
+from uuid import uuid4
+
+from PIL import Image
+from pydantic import JsonValue
+
+from steersman.comfyui import ComfyUI, Document, Result, Submission
+from steersman.companion import ModelReference, Output, companion_path, parse_companion
+from steersman.form import Form, FormField, read_form
+
+
+@dataclass(frozen=True)
+class Export:
+    """Matching editable and executable graphs from a trusted frontend."""
+
+    workflow: Document
+    prompt: Document
+    models: list[ModelReference]
+    versions: dict[str, str]
+
+
+type Exporter = Callable[[Document, Form | None, Document], Export]
+
+
+def _check(field: FormField, value: JsonValue) -> None:
+    allowed = {
+        "integer": (int,),
+        "number": (int, float),
+        "boolean": (bool,),
+        "text": (str,),
+    }
+    if type(value) not in allowed[field.kind]:
+        raise ValueError(f"Expected a {field.kind} value for field {field.key!r}")
+
+
+def _seed(output: Output) -> int | None:
+    seeds: set[int] = set()
+    for node in output.prompt.values():
+        for name, value in node.inputs.items():
+            if name in {"seed", "noise_seed"}:
+                if type(value) is not int or value < 0:
+                    return None
+                seeds.add(value)
+    return seeds.pop() if len(seeds) == 1 else None
+
+
+def _record(graph: Document, output: Output) -> bytes:
+    extra = graph.get("extra", {})
+    if not isinstance(extra, dict):
+        raise ValueError("Expected a workflow extra object")
+    data = json.dumps(
+        {
+            **graph,
+            "extra": {**extra, "steersman_output": output.model_dump(warnings="error")},
+        },
+        allow_nan=False,
+        indent=2,
+    ).encode()
+    parse_companion(data)
+    return data
+
+
+def _resolve(
+    workflow: Document, export: Exporter, overrides: Document
+) -> tuple[Export, Output]:
+    form = read_form(workflow)
+    fields = form.fields if form else []
+    if overrides.keys() - {field.key for field in fields}:
+        raise ValueError("Only declared form fields can be overridden")
+    for field in fields:
+        if field.key in overrides:
+            _check(field, overrides[field.key])
+
+    result = export(workflow, deepcopy(form), overrides.copy())
+    if read_form(result.workflow) != form:
+        raise ValueError("Export changed the workflow form")
+    output = Output.model_validate(
+        dict(
+            version=1,
+            original_suffix=".png",
+            batch_id=uuid4().hex,
+            batch_size=1,
+            batch_index=0,
+            resolved_inputs={},
+            seed=None,
+            prompt=result.prompt,
+            models=result.models,
+            versions=result.versions,
+            tags=[],
+            favorite=False,
+        )
+    )
+    for field in fields:
+        node = output.prompt.get(str(field.node_id))
+        if node is None or field.input not in node.inputs:
+            raise ValueError(f"Export omitted the input for field {field.key!r}")
+        value = node.inputs[field.input]
+        _check(field, value)
+        if field.key in overrides and overrides[field.key] != value:
+            raise ValueError(f"Export changed the value for field {field.key!r}")
+        output.resolved_inputs[field.key] = value
+    output.seed = _seed(output)
+    # Reject unusable companions before queueing, even for a seedless graph.
+    _record(result.workflow, output)
+    return result, output
+
+
+def _wait(submission: Submission, polls: int) -> Result:
+    for attempt in range(polls):
+        if attempt:
+            time.sleep(1)
+        result = submission.result()
+        if result is not None:
+            return result
+    raise TimeoutError(
+        f"No history for ComfyUI prompt {submission.prompt_id}. "
+        "Check the queue before submitting again."
+    )
+
+
+def _suffix(data: bytes) -> str:
+    suffixes = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
+    with Image.open(BytesIO(data), formats=list(suffixes)) as image:
+        image.load()
+        assert image.format is not None
+        return suffixes[image.format]
+
+
+def generate(
+    project: Path,
+    client: ComfyUI,
+    workflow: str,
+    export: Exporter,
+    overrides: Document | None = None,
+    *,
+    polls: int = 600,
+) -> list[Path]:
+    """Submit once. A timeout does not cancel the job or imply it failed."""
+    if polls < 1:
+        raise ValueError("At least one history poll is required")
+    if not stat.S_ISDIR(project.lstat().st_mode):
+        raise NotADirectoryError(project)
+    resolved, output = _resolve(client.workflow(workflow), export, overrides or {})
+    submission = client.submit(resolved.prompt)
+    if submission.node_errors:
+        raise RuntimeError(
+            f"ComfyUI accepted prompt {submission.prompt_id} with node errors. "
+            "Check the queue and rejected outputs before submitting again."
+        )
+    result = _wait(submission, polls)
+    if result.invalid_image_refs:
+        raise ValueError(
+            "ComfyUI returned an invalid output or temporary image reference"
+        )
+    files = [file for file in result.files if file.ref.type != "input"]
+    # Execution order varies across branches. Keep each node's own image order.
+    files.sort(key=lambda file: file.node_id)
+    if not files:
+        raise ValueError("ComfyUI returned no output or temporary image files")
+
+    directory = project / output.batch_id
+    originals: list[Path] = []
+    output.batch_size = len(files)
+    for index, file in enumerate(files):
+        data = file.download()
+        output.original_suffix = _suffix(data)
+        output.batch_index = index
+        original = directory / f"{index}{output.original_suffix}"
+        record = _record(resolved.workflow, output)
+        if index == 0:
+            directory.mkdir()
+        with ExitStack() as rollback:
+            for path, content in ((original, data), (companion_path(original), record)):
+                with path.open("xb") as stream:
+                    rollback.callback(path.unlink)
+                    stream.write(content)
+            rollback.pop_all()
+        originals.append(original)
+    return originals
