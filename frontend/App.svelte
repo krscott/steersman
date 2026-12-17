@@ -40,7 +40,7 @@
 
   function navigate(event: KeyboardEvent) {
     if (!viewer?.open) return
-    if (event.altKey || event.ctrlKey || event.metaKey) return
+    if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     if (event.key === 'ArrowLeft') select(index - 1)
     if (event.key === 'ArrowRight') select(index + 1)
   }
@@ -63,7 +63,7 @@
         </button>
       {/each}
     </div>
-    <dialog onclose={() => open = false} bind:this={viewer} aria-label="Image viewer">
+    <dialog onclose={(event) => open = event.currentTarget.open} bind:this={viewer} aria-label="Image viewer">
       <nav>
         <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
         <small aria-live="polite">{index + 1} / {images.length}</small>
