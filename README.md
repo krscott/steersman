@@ -169,6 +169,38 @@ the saved socket list. Reading the form never guesses widget order from
 the declared kind and survives conversion requires the target node definitions
 and exporter.
 
+## Generation backend
+
+Call `steersman.generation.generate(project, client, workflow, export, overrides)`
+with a project directory, an open ComfyUI client, a saved workflow path and
+a trusted exporter. Overrides are optional and keyed by form field. The
+backend reads the workflow and calls `export(graph, form, overrides)` once.
+A production exporter is still needed.
+
+The exporter must use the target frontend and node definitions to validate
+and apply named changes, retain saved defaults and return an `Export` with
+the resolved editable graph, matching API prompt, model references with known
+sources and available component versions. The backend checks the exported
+form and named prompt values before submission. Every field must survive
+export, so bypassing an annotated node can prevent submission.
+The backend records all form values
+in `resolved_inputs` and uses an empty object for unannotated workflows.
+The full prompt holds the actual inputs in both cases.
+
+Generation checks only the submitted prompt, up to 600 history requests by
+default, one second apart. Check ComfyUI before resubmitting after a timeout
+or connection failure. The job may still run. If ComfyUI accepts the prompt
+with node errors, generation raises with the prompt ID and leaves any partial
+results on the server. Steersman cannot resume collection after a timeout
+or disconnect.
+
+Generation orders output and temporary images by node ID as text, preserving
+each node's image order and excluding input references. Invalid output or
+temporary file references stop the batch before download. Each batch gets a
+fresh directory. File suffixes come from the downloaded PNG, JPEG, WebP or
+GIF data. Only the first frame is decoded for validation. A failure stops the
+batch and leaves completed pairs with their original indices and batch size.
+
 ## Companion JSON
 
 Each original has a unique stem within its directory. For example, the
@@ -179,7 +211,10 @@ workflow (0.4 or 1). Save the resolved graph, including any form in
 
 `extra.steersman_output` version 1 stores the original suffix, resolved inputs,
 seed, API prompt for the whole generation, model names and known sources,
-available component versions, tags and favorite status. Outputs share a batch
+available component versions, tags and favorite status. The required `seed`
+summarizes literal `seed` and `noise_seed` inputs. It is a nonnegative integer
+(including zero) when all agree, or `null` for absent, unknown, linked or
+distinct seeds. Existing integer records remain valid. Outputs share a batch
 ID and size. The zero-based batch index selects the result to restore, and
 replacing the companion's final suffix with `original_suffix` gives its path.
 

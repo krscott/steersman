@@ -33,7 +33,9 @@ type Object = dict[str, pydantic.JsonValue]
 
 
 class _Record(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid", allow_inf_nan=False)
+    model_config = ConfigDict(
+        strict=True, extra="forbid", allow_inf_nan=False, hide_input_in_errors=True
+    )
 
 
 class ModelReference(_Record):
@@ -59,7 +61,7 @@ class Output(_Record):
     batch_size: int = Field(gt=0)
     batch_index: int = Field(ge=0)
     resolved_inputs: Object
-    seed: int = Field(ge=0)
+    seed: Annotated[int, Field(ge=0)] | None
     prompt: dict[Text, PromptNode] = Field(min_length=1)
     models: list[ModelReference]
     versions: dict[Text, Text] = Field(default_factory=dict)

@@ -1,0 +1,42 @@
+{
+  "2": {
+    "inputs": {
+      "width": 320,
+      "height": 240,
+      "batch_size": 2,
+      "color": 16711680
+    },
+    "class_type": "EmptyImage",
+    "_meta": {
+      "title": "Empty Image"
+    }
+  },
+  "7": {
+    "inputs": {
+      "upscale_method": "area",
+      "width": 160,
+      "height": 120,
+      "crop": "center",
+      "image": [
+        "2",
+        0
+      ]
+    },
+    "class_type": "ImageScale",
+    "_meta": {
+      "title": "Upscale Image"
+    }
+  },
+  "9": {
+    "inputs": {
+      "images": [
+        "7",
+        0
+      ]
+    },
+    "class_type": "PreviewImage",
+    "_meta": {
+      "title": "Preview Image"
+    }
+  }
+}

@@ -166,3 +166,9 @@ def test_nonfinite_extension(snapshot: dict[str, Any]) -> None:
 def test_companion_cannot_replace_itself() -> None:
     with pytest.raises(ValueError, match="reserved"):
         companion_path(Path("forest.json"))
+
+
+def test_seed_required(snapshot: dict[str, Any]) -> None:
+    del snapshot["extra"]["steersman_output"]["seed"]
+    with pytest.raises(ValueError, match="seed"):
+        parse_companion(json.dumps(snapshot))
