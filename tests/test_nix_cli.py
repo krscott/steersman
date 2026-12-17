@@ -75,7 +75,8 @@ def test_project(tmp_path: Path, name: str | None) -> None:
                 assert b"/api/project" in response.read()
             with client.open(url + "/api/project", timeout=5) as response:
                 assert json.load(response) == {
-                    "name": project.name.replace("\udcff", "�")
+                    "name": project.name.replace("\udcff", "�"),
+                    "images": [],
                 }
             with pytest.raises(HTTPError) as error:
                 client.open(url + "/private.txt", timeout=5)

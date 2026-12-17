@@ -12,8 +12,13 @@ Open the printed `http://127.0.0.1:…` URL in your browser. The server chooses
 a free port and runs until you press Ctrl+C. It is intended for one user on
 a trusted machine. Other local users can reach the server.
 
-The shell shows the directory name. It doesn't initialize, scan, modify or
-serve the directory's contents.
+Steersman scans the project at startup. Restart to pick up changes. The gallery
+shows tracked PNG, JPEG, GIF and WebP images and their generation details
+without contacting ComfyUI. Open a tile with Enter, use Left and Right to
+browse and Escape to close. If an original is missing, the viewer uses the
+last saved preview when available. See [Project discovery](#project-discovery)
+for preview storage and trust assumptions. Anyone with server access can read
+the listed images, previews and metadata.
 
 ## ComfyUI client
 
