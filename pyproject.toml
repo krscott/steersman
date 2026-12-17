@@ -4,8 +4,9 @@ version = "0.1.0"
 requires-python = ">=3.12"
 
 dependencies = [
-    "python-dotenv~=1.2",
-    "setproctitle~=1.3",
+    "fastapi~=0.141.0",
+    "pydantic~=2.13",
+    "uvicorn~=0.51.0",
 ]
 
 [project.optional-dependencies]
@@ -28,11 +29,11 @@ build-backend = "setuptools.build_meta"
 packages = ["steersman"]
 
 [tool.setuptools.package-data]
-"steersman" = ["py.typed"]
+"steersman" = ["py.typed", "static/*", "static/assets/*"]
 
 [tool.isort]
 profile = "black"
-skip = [".direnv", "result", ".venv"]
+skip = [".direnv", "result", ".venv", "node_modules"]
 
 [tool.black]
 target-version = ["py312"]
@@ -41,12 +42,12 @@ target-version = ["py312"]
 pythonVersion = "3.12"
 typeCheckingMode = "strict"
 reportMissingTypeStubs = "none"
-exclude = [".direnv", "result", ".venv"]
+exclude = [".direnv", "result", ".venv", "node_modules"]
 
 [tool.mypy]
 python_version = "3.12"
 strict = true
-exclude = [".direnv", "result", ".venv"]
+exclude = [".direnv", "result", ".venv", "node_modules"]
 
 # Improved error messages
 pretty = true

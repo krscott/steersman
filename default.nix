@@ -1,23 +1,38 @@
 {
   buildPythonPackage,
+  buildNpmPackage,
+  importNpmLock,
   lib,
   pythonOlder,
   pytestCheckHook,
-  python-dotenv,
-  setproctitle,
+  fastapi,
+  pydantic,
+  uvicorn,
   setuptools,
 }:
+let
+  frontend = buildNpmPackage {
+    name = "steersman-frontend";
+    src = ./frontend;
+    npmDeps = importNpmLock { npmRoot = ./frontend; };
+    inherit (importNpmLock) npmConfigHook;
+    installPhase = "cp -r dist $out";
+  };
+in
 buildPythonPackage {
   name = "steersman";
   src = lib.cleanSource ./.;
   pyproject = true;
   disabled = pythonOlder "3.12";
 
+  preBuild = "cp -r ${frontend} steersman/static";
+
   nativeBuildInputs = [ setuptools ];
 
   propagatedBuildInputs = [
-    python-dotenv
-    setproctitle
+    fastapi
+    pydantic
+    uvicorn
   ];
 
   # Isolate the CLI before Python fixup adds the packaged dependency paths.

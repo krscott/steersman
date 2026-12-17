@@ -84,7 +84,7 @@
             nativeBuildInputs = [
               pythonDev
               pkgs.pyright
-              pkgs.nodejs # For missing libatomic in some environments
+              pkgs.nodejs
               pkgs.just
               pkgs.nixfmt
               pkgs.shfmt
@@ -97,7 +97,6 @@
             '';
             shellHook = ''
               runHook venvShellHook
-              export PYTHONPATH="''${PYTHONPATH:-}:."
             '';
           };
         };

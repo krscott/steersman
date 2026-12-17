@@ -1,16 +1,26 @@
-# steersman
+# Steersman
 
-Project description goes here.
+Open an existing directory as a local [Project](GLOSSARY.md).
 
-## Documentation Structure
+```sh
+nix build
+./result/bin/steersman ~/Pictures
+```
 
-This repository contains several documentation files for different audiences:
+Run `steersman [directory]` with no argument to use the current directory.
+Open the printed `http://127.0.0.1:…` URL in your browser. The server chooses
+a free port and runs until you press Ctrl+C. It is intended for one user on
+a trusted machine. Other local users can reach the server.
 
-- **README.md** - User-facing project documentation for developers using or deploying this project
-- [**AGENTS.md**](AGENTS.md) - Comprehensive development guidelines for AI agents,
-  including code style, conventions, and workflows
+The shell shows the directory name. It doesn't initialize, scan, modify or
+serve the directory's contents.
 
 ## Development
+
+Run `nix develop -c just run [directory]` from the checkout to install locked
+frontend dependencies, check and build the Svelte shell, and start the server.
+Use `just frontend` after UI edits and `just check` for frontend and Python checks.
+Build the frontend before creating a wheel with pip.
 
 Update dependencies
 ```
@@ -45,7 +55,7 @@ metadata or script entry points in an existing virtual environment, run:
 python -m pip install --no-deps --no-build-isolation -e .
 ```
 
-Nix is optional. For manual setup, install Python 3.12 or newer and Just, then:
+Nix is optional. For manual setup, install Python 3.12 or newer and Just, plus Node.js 24 with npm, then:
 
 ```sh
 python3 -m venv .venv
@@ -77,8 +87,6 @@ Keep mypy unpinned in the dev extras to match Nix's version.
 The command built by `nix build` runs Python in [isolated mode (`-I`)](https://docs.python.org/3/using/cmdline.html#cmdoption-I).
 It uses the packaged dependencies and ignores inherited `PYTHONPATH`,
 `PYTHONHOME`, user site-packages, and the script directory for imports.
-`STEERSMAN_VERBOSE` and the working directory's `.env` file still work. Python
-leaves the environment variables available to application code and subprocesses.
 
 Development shells, editable installs, and library imports use the active Python
 environment. For plugins deliberately loaded through `PYTHONPATH`, remove the

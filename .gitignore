@@ -15,3 +15,7 @@ result
 .env
 .envrc
 .vscode/
+
+frontend/node_modules/
+frontend/dist/
+steersman/static/
