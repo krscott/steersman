@@ -12,6 +12,11 @@ A reusable description of how to generate media and which inputs the user can ch
 
 **Form**:
 The inputs a **Workflow** exposes to the user and how they map to its steps.
+_Type_: `Form`
+
+**Form field**:
+A user-editable value identified by a key within a **Form** and mapped to a named input on a **Workflow** step.
+_Type_: `FormField`
 
 **Generation**:
 One execution of a **Workflow** with resolved inputs. It can produce multiple outputs.
