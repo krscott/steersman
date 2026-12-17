@@ -9,6 +9,7 @@ from urllib.parse import quote
 import httpx
 from pydantic import (
     BaseModel,
+    ConfigDict,
     JsonValue,
     StringConstraints,
     TypeAdapter,
@@ -18,7 +19,12 @@ from pydantic import (
 type Document = dict[str, JsonValue]
 
 
+_response_config = ConfigDict(hide_input_in_errors=True)
+
+
 class _Accepted(BaseModel):
+    model_config = _response_config
+
     prompt_id: Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]+$")]
     node_errors: Document
 
@@ -34,14 +40,14 @@ class _Entry(BaseModel):
     outputs: dict[str, Document]
 
 
-_history = TypeAdapter(dict[str, _Entry])
-_paths = TypeAdapter(list[str])
-_document = TypeAdapter(dict[str, JsonValue])
+_history = TypeAdapter(dict[str, _Entry], config=_response_config)
+_paths = TypeAdapter(list[str], config=_response_config)
+_document = TypeAdapter(dict[str, JsonValue], config=_response_config)
 
 
 class FileRef(BaseModel):
     filename: Annotated[str, StringConstraints(min_length=1)]
-    subfolder: str
+    subfolder: str = ""
     type: Literal["output", "temp", "input"]
 
 
@@ -158,7 +164,13 @@ def connect(
     trust_env: bool = False,
 ) -> Generator[ComfyUI, None, None]:
     """Keep the connection pool open while using the client and its submissions."""
-    base = httpx.URL(url)
+    invalid = (
+        "Expected an HTTP(S) ComfyUI base URL without credentials, query or fragment"
+    )
+    try:
+        base = httpx.URL(url)
+    except httpx.InvalidURL:
+        raise ValueError(invalid) from None
     if (
         base.scheme not in ("http", "https")
         or not base.host
@@ -166,9 +178,7 @@ def connect(
         or "?" in url
         or "#" in url
     ):
-        raise ValueError(
-            "Expected an HTTP(S) ComfyUI base URL without credentials, query or fragment"
-        )
+        raise ValueError(invalid)
     headers = {"Comfy-User": user} if user is not None else {}
     with httpx.Client(
         base_url=base, headers=headers, timeout=timeout, trust_env=trust_env

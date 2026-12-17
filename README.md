@@ -38,6 +38,7 @@ for rejected nodes. Each `job.result()` checks only that prompt and returns
 node outputs and media references. Each item in `result.files` corresponds to
 an entry in ComfyUI’s `images` field, which can include videos. Call its
 `download()` method to fetch its bytes before leaving the context.
+A text, JSON or XHTML response raises `ValueError`.
 Custom entries without a standard file reference remain in `result.outputs`.
 Limit polling time because `None` can mean the prompt is pending or its history
 was lost after eviction or a restart. Execution failures raise

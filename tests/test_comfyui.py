@@ -85,7 +85,8 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
         dict(filename="a & b.png", subfolder="one/two", type=kind)
         for kind in ("output", "temp")
     ]
-    outputs = {"4": {"images": [*refs, "custom"]}, "5": {"text": ["ok"]}}
+    root = {"filename": "saved.png", "type": "output"}
+    outputs = {"4": {"images": [*refs, "custom", root]}, "5": {"text": ["ok"]}}
     entry: dict[str, object] = {
         "status": {"status_str": "success", "completed": True, "messages": []},
         "outputs": outputs,
@@ -98,6 +99,7 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
             ("GET /comfy/view?" + urlencode(refs[1]), 404, b"expired"),
             ("GET /comfy/view?" + urlencode(refs[0]), 200, b"<html>login</html>"),
             ("GET /comfy/view?" + urlencode(refs[0]), 200, b"\x89PNG"),
+            ("GET /comfy/view?filename=saved.png&subfolder=&type=output", 200, b"root"),
         ]
     )
     job = client.submit(PROMPT)
@@ -106,13 +108,14 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
     assert job.result() is None
     result = job.result()
     assert result and result.outputs == outputs
-    original, preview = result.files
+    original, preview, saved = result.files
     assert original.node_id == preview.node_id == "4"
     with pytest.raises(httpx.HTTPStatusError):
         preview.download()
     with pytest.raises(ValueError, match="text/html"):
         original.download()
     assert original.download() == b"\x89PNG"
+    assert saved.download() == b"root"
 
 
 def test_errors(server: tuple[ComfyUI, list[Exchange]]) -> None:
@@ -144,6 +147,7 @@ def test_errors(server: tuple[ComfyUI, list[Exchange]]) -> None:
     "url",
     [
         "https://user:password@example.org",
+        "https://user:password#@example.org",
         "file:///tmp",
         "http://",
         "https://example.org/comfy?",
@@ -153,3 +157,27 @@ def test_errors(server: tuple[ComfyUI, list[Exchange]]) -> None:
 def test_invalid_base_url(url: str) -> None:
     with pytest.raises(ValueError, match="base URL"), connect(url):
         pytest.fail("accepted invalid base URL")
+
+
+def test_validation_error_privacy(server: tuple[ComfyUI, list[Exchange]]) -> None:
+    client, script = server
+    script.extend(
+        [
+            ("GET /comfy/userdata/workflows%2Fa.json", 200, b'{"text":"private"'),
+            ("POST /comfy/prompt", 200, b'{"node_errors":{"private":1}}'),
+            ("POST /comfy/prompt", 200, ACCEPTED),
+            (
+                "GET /comfy/history/mine",
+                200,
+                b'{"mine":{"status":{"messages":["private"]}}}',
+            ),
+        ]
+    )
+    with pytest.raises(ValidationError) as graph:
+        client.workflow("a.json")
+    with pytest.raises(ValidationError) as prompt:
+        client.submit(PROMPT)
+    with pytest.raises(ValidationError) as history:
+        client.submit(PROMPT).result()
+    for error in (graph, prompt, history):
+        assert "private" not in str(error.value)
