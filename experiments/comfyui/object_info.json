@@ -1,0 +1,31 @@
+{
+  "EmptyImage": {
+    "name": "EmptyImage", "display_name": "Empty Image", "category": "image",
+    "input": {"required": {
+      "width": ["INT", {"default": 512, "min": 1}],
+      "height": ["INT", {"default": 512, "min": 1}],
+      "batch_size": ["INT", {"default": 1, "min": 1}],
+      "color": ["INT", {"default": 0, "display": "color"}]
+    }},
+    "output": ["IMAGE"], "output_name": ["IMAGE"], "output_is_list": [false],
+    "output_node": false, "python_module": "nodes"
+  },
+  "ImageScale": {
+    "name": "ImageScale", "display_name": "Upscale Image", "category": "image/upscaling",
+    "input": {"required": {
+      "image": ["IMAGE"],
+      "upscale_method": [["nearest-exact", "area"]],
+      "width": ["INT", {"default": 512}],
+      "height": ["INT", {"default": 512}],
+      "crop": [["disabled", "center"]]
+    }},
+    "output": ["IMAGE"], "output_name": ["IMAGE"], "output_is_list": [false],
+    "output_node": false, "python_module": "nodes"
+  },
+  "PreviewImage": {
+    "name": "PreviewImage", "display_name": "Preview Image", "category": "image",
+    "input": {"required": {"images": ["IMAGE"]}},
+    "output": [], "output_name": [], "output_is_list": [],
+    "output_node": true, "python_module": "nodes"
+  }
+}
