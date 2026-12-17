@@ -7,6 +7,7 @@
   pytestCheckHook,
   fastapi,
   httpx,
+  pillow,
   pydantic,
   uvicorn,
   setuptools,
@@ -33,6 +34,7 @@ buildPythonPackage {
   propagatedBuildInputs = [
     fastapi
     httpx
+    pillow
     pydantic
     uvicorn
   ];
