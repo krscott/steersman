@@ -85,12 +85,21 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
         dict(filename="a & b.png", subfolder="one/two", type=kind)
         for kind in ("output", "temp")
     ]
-    root = {"filename": "saved.png", "type": "output"}
-    nested = [
+    root = {"filename": "run-14:30_00001_.png", "type": "output"}
+    ambiguous = [
         {"filename": name, "type": "output"}
-        for name in ("batch/saved.png", r"batch\saved.png")
+        for name in (
+            "batch/saved.png",
+            r"batch\saved.png",
+            "C:saved.png",
+            "blake3:abc",
+            "saved.png [temp]",
+        )
     ]
-    outputs = {"4": {"images": [*refs, "custom", *nested, root]}, "5": {"text": ["ok"]}}
+    outputs = {
+        "4": {"images": [*refs, "custom", *ambiguous, root]},
+        "5": {"text": ["ok"]},
+    }
     entry: dict[str, object] = {
         "status": {"status_str": "success", "completed": True, "messages": []},
         "outputs": outputs,
@@ -103,7 +112,11 @@ def test_results(server: tuple[ComfyUI, list[Exchange]]) -> None:
             ("GET /comfy/view?" + urlencode(refs[1]), 404, b"expired"),
             ("GET /comfy/view?" + urlencode(refs[0]), 200, b"<html>login</html>"),
             ("GET /comfy/view?" + urlencode(refs[0]), 200, b"\x89PNG"),
-            ("GET /comfy/view?filename=saved.png&subfolder=&type=output", 200, b"root"),
+            (
+                "GET /comfy/view?filename=run-14%3A30_00001_.png&subfolder=&type=output",
+                200,
+                b"root",
+            ),
         ]
     )
     job = client.submit(PROMPT)

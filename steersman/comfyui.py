@@ -1,5 +1,6 @@
 """Synchronous access to a running ComfyUI server."""
 
+import ntpath
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -14,6 +15,7 @@ from pydantic import (
     StringConstraints,
     TypeAdapter,
     ValidationError,
+    field_validator,
 )
 
 type Document = dict[str, JsonValue]
@@ -46,10 +48,24 @@ _document = TypeAdapter(dict[str, JsonValue], config=_response_config)
 
 
 class FileRef(BaseModel):
-    # /view discards directories in filename. Only subfolder selects a directory.
-    filename: Annotated[str, StringConstraints(pattern=r"^[^/\\:\x00]+$")]
+    filename: str
     subfolder: str = ""
     type: Literal["output", "temp", "input"]
+
+    @field_validator("filename")
+    @classmethod
+    def basename(cls, name: str) -> str:
+        # /view strips directories (including drive prefixes on Windows)
+        # and interprets asset hashes and folder annotations specially.
+        if (
+            not name
+            or "\0" in name
+            or ntpath.basename(name) != name
+            or name.startswith("blake3:")
+            or name.endswith(("[input]", "[output]", "[temp]"))
+        ):
+            raise ValueError("Expected an unambiguous media filename")
+        return name
 
 
 @dataclass(frozen=True)
