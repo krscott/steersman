@@ -126,8 +126,9 @@ def test_video_history(
 
 
 def test_depth_preview(tmp_path: Path, original: Path) -> None:
-    Image.new("I;16", (10, 10), 32896).save(original)
+    Image.new("I;16", (2048, 1024), 32896).save(original)
     preview = discover(tmp_path)[original].preview
     assert preview
     with Image.open(preview) as gray:
+        assert gray.size == (512, 256)
         assert gray.getpixel((0, 0)) == (128, 128, 128, 255)

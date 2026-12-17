@@ -76,7 +76,10 @@ def _preview(
         if existing and stamp == version:
             return existing
         with Image.open(original, formats=["PNG", "JPEG", "WEBP", "GIF"]) as image:
-            image.thumbnail((_SIZE, _SIZE))
+            # Pillow’s fast reduction step does not support 16-bit grayscale.
+            image.thumbnail(
+                (_SIZE, _SIZE), reducing_gap=None if image.mode == "I;16" else 2.0
+            )
             thumb = ImageOps.exif_transpose(image)
             if thumb.mode == "I;16":
                 # Scale 16-bit grayscale to 8 bits. Pillow leaves one LUT type unknown.
