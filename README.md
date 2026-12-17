@@ -148,3 +148,20 @@ Use `parse_companion` and `serialize_companion` from `steersman.companion`.
 Validation covers the workflow structure and output fields. Node availability,
 graph execution and agreement between widget values and the prompt are
 outside the codec.
+
+## Project discovery
+
+Call `steersman.project.discover(directory)` with a `Path` to rebuild the
+in-memory index. Keys are expected original paths under that directory.
+Each entry contains the parsed `companion`, a `present` flag for a regular
+original file and a `preview` path or `None`. Scans recurse through directories,
+skip symlinks and ignore JSON files that fail companion validation. Pass a
+real directory as the root.
+
+Keep the project's `.steersman-previews` directory with the project. Discovery
+creates it on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
+PNG previews up to 512 pixels per side, keyed by relative original path, batch
+ID and batch index. Rescanning refreshes previews when the original's size,
+modification time or inode changes. If the original disappears or decoding
+fails, the last good preview remains available. Moving an output within the
+project changes its preview key. Only companions establish history.
