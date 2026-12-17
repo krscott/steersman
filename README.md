@@ -156,7 +156,8 @@ in-memory index. Keys are expected original paths under that directory.
 Each entry contains the parsed `companion`, a `present` flag for a regular
 original file and a `preview` path or `None`. Scans recurse through directories,
 skip symlinks and ignore JSON files that fail companion validation. Pass a
-real directory as the root.
+real directory as the root. Use a trusted tree where directories are not
+concurrently replaced during discovery.
 
 Keep the project's `.steersman-previews` directory with the project. Discovery
 creates it on demand for PNG, JPEG, WebP and GIF images. It stores first-frame

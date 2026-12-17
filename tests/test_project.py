@@ -92,3 +92,21 @@ def test_cache_symlink(tmp_path: Path, original: Path) -> None:
     (tmp_path / ".steersman-previews").symlink_to(target)
     assert discover(tmp_path)[original].preview is None
     assert not list(target.iterdir())
+
+
+def test_recover_preview(tmp_path: Path, original: Path) -> None:
+    Image.new("RGB", (100, 100), "red").save(original)
+    preview = discover(tmp_path)[original].preview
+    assert preview
+    data = preview.read_bytes()
+    preview.write_bytes(data[: data.index(b"IDAT") + 8])
+    assert discover(tmp_path)[original].preview == preview
+    assert preview.read_bytes() == data
+
+    original.write_bytes(b"broken")
+    assert discover(tmp_path)[original].preview == preview
+    assert preview.read_bytes() == data
+    preview.write_bytes(b"foreign")
+    Image.new("RGB", (100, 100)).save(original)
+    assert discover(tmp_path)[original].preview is None
+    assert preview.read_bytes() == b"foreign"

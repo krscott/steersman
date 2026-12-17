@@ -5,6 +5,7 @@ import json
 import logging
 import stat
 from dataclasses import dataclass
+from os import stat_result
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -25,14 +26,16 @@ class Entry:
     preview: Path | None
 
 
-def _regular(path: Path) -> bool:
+def _stat(path: Path) -> stat_result | None:
     try:
-        return stat.S_ISREG(path.lstat().st_mode)
+        return path.lstat()
     except FileNotFoundError:
-        return False
+        return None
 
 
-def _preview(root: Path, original: Path, output: Output, present: bool) -> Path | None:
+def _preview(
+    root: Path, original: Path, output: Output, source: stat_result | None
+) -> Path | None:
     cache = root / _CACHE
     identity = json.dumps(
         [str(original.relative_to(root)), output.batch_id, output.batch_index]
@@ -44,18 +47,22 @@ def _preview(root: Path, original: Path, output: Output, present: bool) -> Path 
     try:
         if cache.is_symlink():
             raise ValueError("Preview directory is a symlink")
-        if _regular(path):
+        cached = _stat(path)
+        if cached:
+            if not stat.S_ISREG(cached.st_mode):
+                raise ValueError(f"Expected regular preview file {path}")
             with Image.open(path, formats=["PNG"]) as saved:
                 if saved.info.get("steersman") != key or max(saved.size) > _SIZE:
                     raise ValueError(f"Unexpected preview file {path}")
-                saved.load()
-                existing = path
-                stamp = saved.info.get("source")
-        elif path.is_symlink():
-            raise ValueError(f"Preview is a symlink: {path}")
-        if not present:
+                try:
+                    saved.load()
+                except OSError:
+                    _LOG.warning("Damaged preview %s", path)
+                else:
+                    existing = path
+                    stamp = saved.info.get("source")
+        if source is None:
             return existing
-        source = original.lstat()
         version = f"{source.st_mtime_ns}:{source.st_size}:{source.st_ino}"
         if existing and stamp == version:
             return existing
@@ -67,13 +74,14 @@ def _preview(root: Path, original: Path, output: Output, present: bool) -> Path 
         info.add_text("steersman", key)
         info.add_text("source", version)
         cache.mkdir(exist_ok=True)
+        if not stat.S_ISDIR(cache.lstat().st_mode):
+            raise ValueError(f"Expected preview directory {cache}")
         with NamedTemporaryFile(dir=cache, delete_on_close=False) as temp:
             thumb.save(temp, format="PNG", pnginfo=info)
             temp.flush()
-            if existing:
-                Path(temp.name).replace(path)
-            else:
-                path.hardlink_to(temp.name)
+            if _stat(path) != cached:
+                raise ValueError(f"Preview changed during scan: {path}")
+            Path(temp.name).replace(path)
         return path
     except Exception:
         # Image plugins can raise format-specific exceptions for damaged data.
@@ -96,7 +104,7 @@ def discover(root: Path) -> dict[Path, Entry]:
             if path.suffix != ".json":
                 continue
             try:
-                if not _regular(path):
+                if not (metadata := _stat(path)) or not stat.S_ISREG(metadata.st_mode):
                     continue
                 record = parse_companion(path.read_bytes())
             except (OSError, ValueError, RecursionError, OverflowError) as error:
@@ -105,11 +113,13 @@ def discover(root: Path) -> dict[Path, Entry]:
             output = record.extra.steersman_output
             original = path.with_suffix(output.original_suffix)
             try:
-                present = _regular(original)
+                source = _stat(original)
+                if source and not stat.S_ISREG(source.st_mode):
+                    source = None
             except OSError as error:
                 _LOG.warning("Cannot inspect %s: %s", original, error)
-                present = False
+                source = None
             index[original] = Entry(
-                record, present, _preview(root, original, output, present)
+                record, source is not None, _preview(root, original, output, source)
             )
     return index
