@@ -12,6 +12,7 @@ from steersman.companion import (
     parse_companion,
     serialize_companion,
 )
+from steersman.form import read_form
 
 
 @pytest.fixture
@@ -36,7 +37,12 @@ def snapshot() -> dict[str, Any]:
         "links": [],
         "extension": {"nested": [True, None, 1.5]},
         "extra": {
-            "steersman": {"form": [{"widget": "text"}]},
+            "steersman": {
+                "version": 1,
+                "fields": [
+                    {"key": "text", "kind": "text", "node_id": 7, "input": "text"}
+                ],
+            },
             "steersman_output": {
                 "version": 1,
                 "original_suffix": ".png",
@@ -68,6 +74,7 @@ def test_standalone_output(snapshot: dict[str, Any], tmp_path: Path) -> None:
     record = parse_companion(json.dumps(snapshot))
     path.write_bytes(serialize_companion(record))
     assert json.loads(path.read_bytes()) == snapshot
+    assert read_form(json.loads(path.read_bytes())) is not None
 
     restored = parse_companion(path.read_bytes()).extra.steersman_output
     assert path.with_suffix(restored.original_suffix) == original

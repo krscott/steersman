@@ -130,6 +130,40 @@ through `checks.nix-cli`. To run those tests directly after `nix build`:
 nix develop -c env STEERSMAN_NIX_EXECUTABLE="$PWD/result/bin/steersman" python -m pytest tests/test_nix_cli.py
 ```
 
+## Workflow forms
+
+Call `steersman.form.read_form(graph)` on the editable graph returned by
+`client.workflow`. Without `extra.steersman` it returns `None`. Use the saved
+settings unchanged. An invalid annotation raises `ValueError`.
+
+For example, add this property to the existing `extra` object in the
+[example workflow](experiments/comfyui/workflow.json), keeping its other keys.
+
+```json
+{
+  "steersman": {
+    "version": 1,
+    "fields": [
+      {"key": "width", "kind": "integer", "node_id": 7, "input": "width"},
+      {"key": "crop", "kind": "text", "node_id": 7, "input": "crop"}
+    ]
+  }
+}
+```
+
+Version 1 requires a nonempty ordered list. Each field has a unique,
+nonblank key, a kind (`text`, `integer`, `number` or `boolean`) and a unique
+pair of node ID and nonblank input name. All four properties are required.
+Unknown properties inside the annotation are errors. Integer and string IDs
+such as `7` and `"7"` identify the same node. Each target must match exactly
+one top-level node and cannot override a socket marked as linked.
+
+The mapping names a ComfyUI input. A widget such as width may be absent from
+the saved socket list. Reading the form never guesses widget order from
+`widgets_values` or changes the graph. Checking that an input exists, accepts
+the declared kind and survives conversion requires the target node definitions
+and exporter.
+
 ## Companion JSON
 
 Each original has a unique stem within its directory. For example, the

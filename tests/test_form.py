@@ -1,0 +1,112 @@
+import json
+from copy import deepcopy
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+from steersman.form import read_form
+
+
+@pytest.fixture
+def graph() -> dict[str, Any]:
+    path = Path(__file__).parents[1] / "experiments/comfyui/workflow.json"
+    return dict(json.loads(path.read_bytes()))
+
+
+@pytest.fixture
+def field() -> dict[str, Any]:
+    return dict(key="size", kind="integer", node_id=7, input="width")
+
+
+def test_saved_settings(graph: dict[str, Any]) -> None:
+    graph["extra"]["extension"] = {"enabled": True}
+    saved = deepcopy(graph)
+    assert read_form(graph) is None
+    assert graph == saved
+    del graph["extra"]
+    assert read_form(graph) is None
+
+
+def test_named_widgets(graph: dict[str, Any], field: dict[str, Any]) -> None:
+    fields = [field, dict(key="crop", kind="text", node_id="7", input="crop")]
+    graph["extra"].update(extension=[1, None], steersman=dict(version=1, fields=fields))
+    saved = deepcopy(graph)
+    form = read_form(graph)
+    assert form is not None
+    assert form.model_dump() == graph["extra"]["steersman"]
+    assert graph == saved
+
+
+@pytest.mark.parametrize("bad", [None, {}, {"version": 1, "fields": []}])
+def test_invalid_annotation(graph: dict[str, Any], bad: object) -> None:
+    graph["extra"]["steersman"] = bad
+    with pytest.raises(ValueError):
+        read_form(graph)
+
+
+@pytest.mark.parametrize(
+    "changes, error",
+    [
+        (dict(key=" "), "key"),
+        (dict(input=""), "input"),
+        (dict(kind="int"), "kind"),
+        (dict(node_id=True), "node_id"),
+        (dict(node_id=8), "found 0"),
+        (dict(input="image"), "linked input"),
+        (dict(index=1), "index"),
+    ],
+)
+def test_invalid_field(
+    graph: dict[str, Any], field: dict[str, Any], changes: dict[str, object], error: str
+) -> None:
+    graph["extra"]["steersman"] = dict(version=1, fields=[field | changes])
+    with pytest.raises(ValueError, match=error):
+        read_form(graph)
+
+
+def test_conflicts(graph: dict[str, Any], field: dict[str, Any]) -> None:
+    fields = [field, field | dict(input="height")]
+    graph["extra"]["steersman"] = dict(version=1, fields=fields)
+    with pytest.raises(ValueError, match="Duplicate field key"):
+        read_form(graph)
+    fields[1] = field | dict(key="other", node_id="7")
+    with pytest.raises(ValueError, match="Multiple fields"):
+        read_form(graph)
+    fields.pop()
+    graph["nodes"].append({"id": "7"})
+    with pytest.raises(ValueError, match="found 2"):
+        read_form(graph)
+
+
+@pytest.mark.parametrize("version", [True, 2, "1"])
+def test_version(graph: dict[str, Any], field: dict[str, Any], version: object) -> None:
+    graph["extra"]["steersman"] = dict(version=version, fields=[field])
+    with pytest.raises(ValueError, match="version"):
+        read_form(graph)
+
+
+def test_errors_hide_saved_values(graph: dict[str, Any], field: dict[str, Any]) -> None:
+    graph["extra"]["steersman"] = dict(version=1, fields=[field])
+    graph["nodes"].append({"widgets_values": ["private prompt"]})
+    with pytest.raises(ValueError, match="id") as error:
+        read_form(graph)
+    assert "private prompt" not in str(error.value)
+
+    graph["nodes"].pop()
+    field["kind"] = "private value"
+    with pytest.raises(ValueError, match="kind") as error:
+        read_form(graph)
+    assert "private value" not in str(error.value)
+
+
+def test_links_are_local_to_the_node(
+    graph: dict[str, Any], field: dict[str, Any]
+) -> None:
+    graph["extra"]["steersman"] = dict(version=1, fields=[field])
+    graph["nodes"][0]["inputs"] = [{"name": "width", "link": 0}]
+    graph["nodes"][1]["inputs"].append({"name": "width", "link": None})
+    assert read_form(graph) is not None
+    field["node_id"] = 2
+    with pytest.raises(ValueError, match="linked input"):
+        read_form(graph)
