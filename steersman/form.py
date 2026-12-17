@@ -2,10 +2,13 @@
 
 from typing import Literal, Self
 
+# One Field overload has an untyped default argument.
+from pydantic import Field  # pyright: ignore[reportUnknownVariableType]
 from pydantic import (
-    Field,  # pyright: ignore[reportUnknownVariableType]  # Untyped default overload.
+    BaseModel,
+    ConfigDict,
+    model_validator,
 )
-from pydantic import BaseModel, ConfigDict, model_validator
 
 from steersman.comfyui import Document
 from steersman.companion import NodeId, Text
