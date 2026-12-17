@@ -99,3 +99,22 @@ through `checks.nix-cli`. To run those tests directly after `nix build`:
 ```sh
 nix develop -c env STEERSMAN_NIX_EXECUTABLE="$PWD/result/bin/steersman" python -m pytest tests/test_nix_cli.py
 ```
+
+## Companion JSON
+
+Each original has a unique stem within its directory. For example, the
+authoritative record for `forest.2.png` is `forest.2.json`. Keep the JSON
+even when removing the original. The document itself is an editable ComfyUI
+workflow (0.4 or 1). Save the resolved graph, including any form in
+`extra.steersman`. The codec preserves extension data without interpreting it.
+
+`extra.steersman_output` version 1 stores the original suffix, resolved inputs,
+seed, API prompt for the whole generation, model names and known sources,
+available component versions, tags and favorite status. Outputs share a batch
+ID and size. The zero-based batch index selects the result to restore, and
+replacing the companion's final suffix with `original_suffix` gives its path.
+
+Use `parse_companion` and `serialize_companion` from `steersman.companion`.
+Validation covers the workflow structure and output fields. Node availability,
+graph execution and agreement between widget values and the prompt are
+outside the codec.
