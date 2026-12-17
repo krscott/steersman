@@ -1,5 +1,6 @@
 """Read optional form metadata without rewriting the editable workflow."""
 
+from collections import defaultdict
 from typing import Literal, Self
 
 # One Field overload has an untyped default argument.
@@ -15,7 +16,7 @@ from steersman.companion import NodeId, Text
 
 
 class FormField(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     key: Text
     kind: Literal["text", "integer", "number", "boolean"]
@@ -24,7 +25,7 @@ class FormField(BaseModel):
 
 
 class Form(BaseModel):
-    model_config = ConfigDict(strict=True, extra="forbid")
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     version: int = Field(ge=1, le=1)
     fields: list[FormField] = Field(min_length=1)
@@ -55,6 +56,8 @@ class _Node(BaseModel):
 
 
 class _Graph(BaseModel):
+    model_config = ConfigDict(hide_input_in_errors=True)
+
     nodes: list[_Node]
 
 
@@ -66,9 +69,13 @@ def read_form(workflow: Document) -> Form | None:
 
     form = Form.model_validate(extra["steersman"])
     graph = _Graph.model_validate(workflow, strict=True)
+    nodes: defaultdict[str, list[_Node]] = defaultdict(list)
+    for node in graph.nodes:
+        nodes[str(node.id)].append(node)
+
     for field in form.fields:
         target = str(field.node_id)
-        matches = [node for node in graph.nodes if str(node.id) == target]
+        matches = nodes[target]
         if len(matches) != 1:
             raise ValueError(
                 f"Field {field.key!r} needs exactly one node {target!r}, found {len(matches)}"

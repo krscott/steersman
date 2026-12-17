@@ -84,3 +84,16 @@ def test_version(graph: dict[str, Any], field: dict[str, Any], version: object) 
     graph["extra"]["steersman"] = dict(version=version, fields=[field])
     with pytest.raises(ValueError, match="version"):
         read_form(graph)
+
+
+def test_errors_hide_saved_values(graph: dict[str, Any], field: dict[str, Any]) -> None:
+    graph["extra"]["steersman"] = dict(version=1, fields=[field])
+    graph["nodes"].append({"widgets_values": ["private prompt"]})
+    with pytest.raises(ValueError, match="id") as error:
+        read_form(graph)
+    assert "private prompt" not in str(error.value)
+
+    field["kind"] = "private value"
+    with pytest.raises(ValueError, match="kind") as error:
+        read_form(graph)
+    assert "private value" not in str(error.value)
