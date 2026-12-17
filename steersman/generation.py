@@ -158,6 +158,10 @@ def generate(
             "Check the queue and rejected outputs before submitting again."
         )
     result = _wait(submission, polls)
+    if result.invalid_image_refs:
+        raise ValueError(
+            "ComfyUI returned an invalid output or temporary image reference"
+        )
     files = [file for file in result.files if file.ref.type != "input"]
     # Execution order varies across branches. Keep each node's own image order.
     files.sort(key=lambda file: file.node_id)

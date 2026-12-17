@@ -187,6 +187,10 @@ def test_invalid_mapping(
         (b"{}", TimeoutError),
         (history(), ValueError),
         (
+            history("output", "temp").replace(b"same.png", b"batch/saved.png", 1),
+            ValueError,
+        ),
+        (
             b'{"mine":{"status":{"status_str":"error","completed":false,"messages":["private"]},"outputs":{}}}',
             ExecutionError,
         ),
@@ -273,7 +277,8 @@ def test_stable_positions(
     response = json.loads(history())
     kinds = {"9": "temp", "7": "output"}
     response["mine"]["outputs"] = {
-        key: {"images": [{"filename": "same.png", "type": kinds[key]}]} for key in order
+        key: {"images": ["custom", {"filename": "same.png", "type": kinds[key]}]}
+        for key in order
     }
     script.extend(
         [

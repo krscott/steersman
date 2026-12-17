@@ -94,6 +94,7 @@ class MediaFile:
 class Result:
     outputs: dict[str, Document]
     files: list[MediaFile]
+    invalid_image_refs: bool
 
 
 class ExecutionError(RuntimeError):
@@ -121,6 +122,7 @@ class Submission:
             raise ExecutionError(self.prompt_id, entry.status.messages)
 
         files: list[MediaFile] = []
+        invalid_image_refs = False
         for node_id, output in entry.outputs.items():
             images = output.get("images")
             if isinstance(images, list):
@@ -129,9 +131,14 @@ class Submission:
                         ref = FileRef.model_validate(item)
                     except ValidationError:
                         # Custom node data remains available in outputs.
+                        if isinstance(item, dict) and item.get("type") in (
+                            "output",
+                            "temp",
+                        ):
+                            invalid_image_refs = True
                         continue
                     files.append(MediaFile(node_id, ref, self._http))
-        return Result(entry.outputs, files)
+        return Result(entry.outputs, files, invalid_image_refs)
 
 
 def _workflow_path(path: str) -> bool:

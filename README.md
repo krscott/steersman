@@ -190,7 +190,8 @@ results on the server. Steersman cannot resume collection after a timeout
 or disconnect.
 
 Generation orders output and temporary images by node ID as text, preserving
-each node's image order and excluding input references. Each batch gets a
+each node's image order and excluding input references. Invalid output or
+temporary file references stop the batch before download. Each batch gets a
 fresh directory. File suffixes come from the downloaded PNG, JPEG, WebP or
 GIF data. Only the first frame is decoded for validation. A failure stops the
 batch and leaves completed pairs with their original indices and batch size.
