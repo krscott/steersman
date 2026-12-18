@@ -45,5 +45,12 @@ def server(expected_prompt: Document) -> Iterator[tuple[ComfyUI, list[Exchange]]
     for (request, user, body), (expected, _, _) in zip(requests, script):
         assert request == expected
         assert user == "artist"
-        if request.startswith("POST"):
+        if request.startswith("POST /comfy/userdata/"):
+            graph = json.loads(body)
+            assert "steersman_output" not in graph["extra"]
+            assert "steersman_result" not in graph["extra"]
+            assert graph["extra"]["other"] == 42
+            if "steersman" in graph["extra"]:
+                assert graph["nodes"][1]["widgets_values"][1] == 2**63 + 7
+        elif request.startswith("POST"):
             assert json.loads(body) == {"prompt": expected_prompt}

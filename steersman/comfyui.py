@@ -1,6 +1,7 @@
 """Synchronous access to a running ComfyUI server."""
 
 import ntpath
+import re
 from collections.abc import Generator
 from contextlib import contextmanager
 from dataclasses import dataclass
@@ -141,6 +142,10 @@ class Submission:
         return Result(entry.outputs, files, invalid_image_refs)
 
 
+class InvalidWorkflowName(ValueError):
+    pass
+
+
 def _workflow_path(path: str) -> bool:
     return (
         path.lower().endswith(".json")
@@ -171,6 +176,26 @@ class ComfyUI:
         file = quote("workflows/" + path.replace("%", "%25"), safe="")
         response = self._http.get(f"userdata/{file}").raise_for_status()
         return _document.validate_json(response.content)
+
+    def create_workflow(self, name: str, graph: Document) -> str:
+        """Create a top-level workflow using ComfyUI's no-overwrite option."""
+        if (
+            not re.fullmatch(r"[A-Za-z0-9_-][A-Za-z0-9 _-]{0,79}", name)
+            or name.endswith(" ")
+            or re.fullmatch(r"CON|PRN|AUX|NUL|(?:COM|LPT)[0-9]", name, re.I)
+        ):
+            raise InvalidWorkflowName
+        path = f"workflows/{name}.json"
+        response = self._http.post(
+            "userdata/" + quote(path, safe=""),
+            params={"overwrite": "false"},
+            json=graph,
+        )
+        if response.status_code == 409:
+            raise FileExistsError
+        if response.raise_for_status().json() not in (path, path.replace("/", "\\")):
+            raise ValueError("Unexpected workflow path")
+        return name + ".json"
 
     def object_info(self) -> Document:
         response = self._http.get("object_info").raise_for_status()

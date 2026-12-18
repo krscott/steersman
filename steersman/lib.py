@@ -17,7 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, JsonValue
 
-from steersman.comfyui import ComfyUI, Document, ExecutionError, Submission
+from steersman.comfyui import (
+    ComfyUI,
+    Document,
+    ExecutionError,
+    InvalidWorkflowName,
+    Submission,
+)
 from steersman.companion import Output, companion_path, parse_companion
 from steersman.exporter import export_with_catalog
 from steersman.form import read_form
@@ -43,6 +49,7 @@ class GalleryImage(BaseModel):
     models: list[str]
     tags: list[str]
     favorite: bool
+    source: str
     replay: str | None = None
     verified_position: bool = False
     changed: bool | None = False
@@ -85,12 +92,19 @@ class Job(BaseModel):
     values: dict[str, str]
 
 
+class SaveJob(Job):
+    name: str
+
+
 def _prepare(
-    client: ComfyUI, path: str, job: Job | None = None
+    client: ComfyUI,
+    path: str,
+    graph: Document,
+    settings: Document,
+    job: Job | None = None,
 ) -> tuple[WorkflowForm, Export, Output]:
-    graph = client.workflow(path)
     export = partial(export_with_catalog, client.object_info())
-    defaults, output = resolve(graph, export, {})
+    defaults, output = resolve(graph, export, settings)
     # Widget positions depend on the connected server's node definitions.
     revision = hashlib.sha256(
         json.dumps([path, graph, defaults.prompt]).encode()
@@ -157,7 +171,9 @@ def _parse(field: Field, value: str) -> JsonValue:
     raise HTTPException(422, f"Check {field.key} ({field.kind}). Nothing submitted.")
 
 
-def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
+def _check_target(
+    directory: Path, path: Path, digest: bytes, *, replay: bool = True
+) -> bytes:
     try:
         parent = directory
         for part in path.parent.relative_to(directory).parts:
@@ -172,6 +188,8 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
         data = metadata.read_bytes()
         if hashlib.sha256(data).digest() != digest:
             raise ValueError
+        if not replay:
+            return data
         if not os.access(parent, os.W_OK | os.X_OK):
             raise ValueError
         try:
@@ -191,6 +209,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
+    sources: dict[str, tuple[Path, bytes]] = {}
     missing: dict[str, tuple[Path, bytes, GalleryImage]] = {}
 
     def register(path: Path | None) -> str | None:
@@ -208,7 +227,10 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
 
     def gallery_image(path: Path, entry: Entry) -> GalleryImage:
         output = entry.companion.extra.steersman_output
+        source = secrets.token_hex(16)
+        sources[source] = path, entry.companion_digest
         item = GalleryImage(
+            source=source,
             name=_label(path.relative_to(directory)),
             original=register(path) if entry.present else None,
             preview=register(entry.preview),
@@ -243,16 +265,35 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 502, "Check the ComfyUI address and connection."
             ) from None
 
+    def prepare(
+        path: str, job: Job | None = None
+    ) -> tuple[WorkflowForm, Export, Output]:
+        # Gallery tokens cannot collide with saved workflow paths ending in .json.
+        if path in sources:
+            data = _check_target(directory, *sources[path], replay=False)
+            graph: Document = json.loads(data)
+            extra = graph["extra"]
+            assert isinstance(extra, dict)
+            output = extra.pop("steersman_output")
+            assert isinstance(output, dict)
+            extra.pop("steersman_result", None)
+            settings = output["resolved_inputs"]
+            assert isinstance(settings, dict)
+            return _prepare(client, path, graph, settings, job)
+        if not path.lower().endswith(".json"):
+            raise HTTPException(409, "Source unavailable. Reload the gallery.")
+        return _prepare(client, path, client.workflow(path), {}, job)
+
     @app.get("/api/form")
     def form(path: str) -> WorkflowForm:
         try:
-            workflow, _, _ = _prepare(client, path)
+            workflow, _, _ = prepare(path)
             return workflow
         except httpx.HTTPError:
             raise HTTPException(
                 502, "Check the connection and refresh workflows."
             ) from None
-        except ValueError:
+        except (ValueError, OverflowError):
             raise HTTPException(
                 422, "Check the saved workflow, form and installed nodes in ComfyUI."
             ) from None
@@ -266,14 +307,16 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             or request.headers.get("x-steersman") != action
         ):
             raise HTTPException(403)
-        if (
+        if action != "save" and (
             not directory.is_dir()
             or directory.is_symlink()
             or not os.access(directory, os.W_OK | os.X_OK)
         ):
             raise HTTPException(403, "Project is not writable. Nothing submitted.")
         if not busy.acquire(blocking=False):
-            raise HTTPException(409, "A generation is already running.")
+            raise HTTPException(
+                409, "Another operation is running. Try again when it finishes."
+            )
         try:
             yield
         finally:
@@ -368,20 +411,46 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 del missing[token]
                 return restored
 
+    def edited(job: Job) -> tuple[Export, Output]:
+        try:
+            _, resolved, output = prepare(job.path, job)
+            return resolved, output
+        except (ValueError, OverflowError):
+            raise HTTPException(
+                422, "Check the form values and saved workflow. Nothing submitted."
+            ) from None
+        except httpx.HTTPError:
+            raise HTTPException(
+                502, "Check the ComfyUI connection. Nothing submitted."
+            ) from None
+
+    @app.post("/api/save")
+    def save(request: Request, job: SaveJob) -> str:
+        with reserve(request, "save"):
+            if job.path not in sources:
+                raise HTTPException(409, "Copy an image to Generator first.")
+            resolved, _ = edited(job)
+            try:
+                return client.create_workflow(job.name, resolved.workflow)
+            except InvalidWorkflowName:
+                raise HTTPException(
+                    422,
+                    "Use 1–80 letters (A–Z), digits, hyphens, underscores or internal spaces. Avoid reserved names.",
+                ) from None
+            except FileExistsError:
+                raise HTTPException(
+                    409, "Workflow already exists. Choose another name."
+                ) from None
+            except (ValueError, httpx.HTTPError):
+                raise HTTPException(
+                    502,
+                    "Couldn’t confirm save. Check the name and ComfyUI workflows before retrying.",
+                ) from None
+
     @app.post("/api/generate")
     def generate(request: Request, job: Job) -> list[GalleryImage]:
         with reserve(request, "generate"):
-            try:
-                _, resolved, output = _prepare(client, job.path, job)
-            except (ValueError, OverflowError):
-                raise HTTPException(
-                    422,
-                    "Check the form values and saved workflow. Nothing submitted.",
-                ) from None
-            except httpx.HTTPError:
-                raise HTTPException(
-                    502, "Check the ComfyUI connection. Nothing submitted."
-                ) from None
+            resolved, output = edited(job)
             with submit(resolved.prompt, replay=False) as submission:
                 paths = save_batch(directory, submission, resolved.workflow, output)
                 entries = discover(directory, batch=paths[0].parent)

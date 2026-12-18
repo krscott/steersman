@@ -666,6 +666,7 @@ def test_generator(
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
     client, script = server
     graph = json.loads(WORKFLOW.read_bytes())
+    graph["extra"]["other"] = 42
     saved = 2**63 + 1
     if annotated:
         graph["extra"]["steersman"] = dict(
@@ -770,6 +771,56 @@ def test_generator(
             failure = await app.get("/api/workflows")
             assert failure.status_code == 502 and "private" not in failure.text
             assert (await app.get("/api/project")).json()["images"] == [newest, item]
+
+            original = tmp_path / item["name"]
+            metadata = original.with_suffix(".json")
+            before = metadata.read_bytes()
+            if annotated:
+                original.unlink()
+            script.extend(
+                [
+                    info,
+                    info,
+                    POST,
+                    (HISTORY, 200, history("output")),
+                    view("output", png),
+                ]
+            )
+            copied = (
+                await app.get("/api/form", params={"path": item["source"]})
+            ).json()
+            assert {f["key"]: f["value"] for f in copied["fields"]} == job["values"]
+            job.update(path=item["source"], revision=copied["revision"])
+            (other,) = (await app.post(url, json=job)).json()
+            assert other["batch"] != item["batch"]
+            assert original.exists() != annotated
+            assert metadata.read_bytes() == before
+
+            assert (
+                await app.post("/api/save", json=dict(job, name="test"))
+            ).status_code == 403
+            app.headers["X-Steersman"] = "save"
+            save = "POST /comfy/userdata/workflows%2Ftest.json?overwrite=false"
+            script.extend(
+                [
+                    info,
+                    (save, 200, b'"workflows/test.json"'),
+                    info,
+                    (save, 409, b"private"),
+                ]
+            )
+            if annotated:
+                job["values"]["size"] = str(saved + 6)
+            assert (
+                await app.post("/api/save", json=dict(job, name="test"))
+            ).json() == "test.json"
+            conflict = await app.post("/api/save", json=dict(job, name="test"))
+            assert conflict.status_code == 409 and "private" not in conflict.text
+            assert metadata.read_bytes() == before
+            metadata.write_bytes(before + b" ")
+            assert (
+                await app.post("/api/save", json=dict(job, name="test"))
+            ).status_code == 409
 
     asyncio.run(check())
 

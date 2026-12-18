@@ -1,5 +1,6 @@
 <script module lang="ts">
   export type GalleryImage = {
+    source: string
     name: string
     original: string | null
     preview: string | null
@@ -20,13 +21,24 @@
 
   type Field = { key: string, kind: 'text' | 'integer' | 'number' | 'boolean', value: string }
   type Workflow = { path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
-  let { onPending, onSaved, replaying }: { replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
+  let { busy = $bindable(), onPending, onSaved, replaying }: { busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
   let selected = $state('')
   let pending = $state('')
   let error = $state('')
   let saved = $state('')
+
+  let copied = $state('')
+  let name = $state('')
+  let heading: HTMLHeadingElement
+  $effect(() => { busy = !!pending })
+
+  export function copyFrom(item: GalleryImage) {
+    heading.focus()
+    heading.scrollIntoView()
+    void load(item.source, item.name)
+  }
 
   async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const response = await fetch(url, {cache: 'no-store', redirect: 'error', ...options})
@@ -38,16 +50,22 @@
     return data
   }
 
-  async function load(path = '') {
+  async function load(path = '', source = '') {
     if (pending) return
-    selected = path
-    workflow = undefined
+    if (!source) {
+      selected = path
+      copied = ''
+      workflow = undefined
+    }
     error = ''
     saved = ''
     pending = path ? 'Loading saved settings…' : 'Connecting to ComfyUI…'
     try {
       if (path) {
         workflow = await request<Workflow>('/api/form?path=' + encodeURIComponent(path))
+        selected = path
+        copied = source
+        name = ''
       } else {
         paths = []
         paths = await request<string[]>('/api/workflows')
@@ -60,22 +78,38 @@
   }
   onMount(() => { void load() })
 
-  async function generate() {
+  function post<T>(action: 'generate' | 'save', {path, revision}: Workflow, values: Record<string, string>) {
+    return request<T>('/api/' + action, {
+      method: 'POST',
+      headers: {'Content-Type': 'application/json', 'X-Steersman': action},
+      body: JSON.stringify({path, revision, values, name: action === 'save' ? name : undefined})
+    })
+  }
+
+  async function run(action: 'generate' | 'save') {
     if (!workflow || pending || replaying) return
     error = ''
     saved = ''
-    const {path, revision, fields} = workflow
-    const values = Object.fromEntries(fields.map(field => [field.key, field.value]))
+    const values = Object.fromEntries(workflow.fields.map(field => [field.key, field.value]))
+    if (action === 'save') {
+      pending = 'Saving workflow…'
+      try {
+        const path = await post<string>(action, workflow, values)
+        if (!paths.includes(path)) paths = [...paths, path].sort()
+        saved = 'Saved ' + path + ' to ComfyUI'
+      } catch {
+        error ||= 'Check ComfyUI workflows before retrying the save.'
+      } finally {
+        pending = ''
+      }
+      return
+    }
     const size = Number(workflow.batch_key === null ? workflow.batch_size : values[workflow.batch_key])
     const count = Number.isInteger(size) && size > 0 && size <= 32 ? size : 1
     pending = count === 1 ? 'Generating…' : `Generating ${count} images…`
     onPending(count)
     try {
-      const results = await request<GalleryImage[]>('/api/generate', {
-        method: 'POST',
-        headers: {'Content-Type': 'application/json', 'X-Steersman': 'generate'},
-        body: JSON.stringify({path, revision, values})
-      })
+      const results = await post<GalleryImage[]>(action, workflow, values)
       onSaved(results)
       saved = results.length === 1 ? 'Saved 1 image' : `Saved ${results.length} images`
     } catch {
@@ -87,18 +121,20 @@
   }
 </script>
 
-<h2>Generator</h2>
+<h2 bind:this={heading} tabindex="-1">Generator</h2>
 <fieldset disabled={!!pending}>
   <div class="picker">
     <label>Workflow
       <select value={selected} onchange={event => load(event.currentTarget.value)}>
         <option value="" disabled>Choose a saved workflow</option>
+        {#if copied}<option value={selected} disabled>Copied from gallery</option>{/if}
         {#each paths as path}<option value={path}>{path}</option>{/each}
       </select>
     </label>
     <button onclick={() => load()}>Refresh</button>
   </div>
   {#if workflow}
+    {#if copied}<p>Copied from {copied}. Generate creates a new batch.</p>{/if}
     {#each workflow.fields as field}
       <label>{field.key}
         {#if field.kind === 'boolean'}
@@ -115,7 +151,13 @@
     {:else}
       <p>This workflow uses its saved settings.</p>
     {/each}
-    <button class="run" disabled={replaying} onclick={generate}>Generate</button>
+    <button class="run" disabled={replaying} onclick={() => run('generate')}>Generate</button>
+    {#if copied}
+      <label>New workflow name (without .json)
+        <input type="text" maxlength="80" bind:value={name} />
+      </label>
+      <button disabled={!name || replaying} onclick={() => run('save')}>Save to ComfyUI</button>
+    {/if}
   {:else if !paths.length && !pending && !error}
     <p>No workflows found. Save one in ComfyUI and refresh.</p>
   {/if}
@@ -125,7 +167,7 @@
 
 <style>
   h2 { margin: 0 0 1.25rem; font-size: 1.1rem }
-  [role=status], p { color: #bbc0ca; font-size: .85rem }
+  [role=status], p { overflow-wrap: anywhere; color: #bbc0ca; font-size: .85rem }
   button:disabled { cursor: wait; opacity: .65 }
   fieldset { min-width: 0; border: 0; padding: 0; margin: 0 }
   label { color: #c8d1da; font-size: .86rem; display: grid; gap: .35rem; min-width: 0 }

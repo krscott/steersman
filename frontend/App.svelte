@@ -12,6 +12,8 @@
   }
 
   const project = load()
+  let generator = $state<ReturnType<typeof Generator>>()
+  let busy = $state(false)
   let pending = $state(0)
   let viewer = $state<HTMLDialogElement>()
   let index = $state(0)
@@ -84,7 +86,7 @@
 {:then name}
 <div class="studio">
   <aside>
-    <Generator replaying={!!replaying} onPending={count => pending = count} onSaved={prepend} />
+    <Generator bind:this={generator} bind:busy replaying={!!replaying} onPending={count => pending = count} onSaved={prepend} />
   </aside>
   <div class="gallery">
     <div class="heading">
@@ -129,11 +131,15 @@
           <Picture {...item} full />
           <section>
             <h2>{item.name}</h2>
+            <button disabled={busy || !!replaying} onclick={() => {
+              viewer?.close()
+              generator?.copyFrom(item)
+            }}>Copy to Generator</button>
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
               <p>Replay runs the saved prompt for the whole batch and restores only this image. Results may differ. Only replay trusted companions.</p>
               {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
-              <button class="replay" disabled={!!pending || !!replaying} onclick={() => replay(item)}>
+              <button class="replay" disabled={busy || !!replaying} onclick={() => replay(item)}>
                 {replaying === item ? 'Replaying…' : 'Replay to restore original'}
               </button>
               {#if failure?.item === item}<p role="alert">{failure.message}</p>{/if}
