@@ -1,10 +1,10 @@
 """Export a saved ComfyUI graph against the connected server's node catalog."""
 
 import logging
-from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import version
+from importlib.util import find_spec, module_from_spec
 from typing import Any, cast
 
 from steersman.comfyui import ComfyUI, Document
@@ -13,8 +13,6 @@ from steersman.form import Form
 
 # The upstream modules lack type stubs. Keep their dynamic API at this boundary.
 _engine = import_module("comfy_cli.cql.engine")
-_converter: Any = import_module("comfy_cli.workflow_to_api")
-_converting = ContextVar("converting", default=False)
 
 
 @dataclass(frozen=True)
@@ -35,12 +33,35 @@ class _Diagnostics(logging.LoggerAdapter[logging.Logger]):
     # The converter reports skipped nodes and dropped values only through its
     # logger. Intercept before level filtering, without formatting private data.
     def log(self, level: int, msg: object, *args: object, **kwargs: Any) -> None:
-        if _converting.get():
-            raise _InvalidWorkflow("Ambiguous workflow conversion. Re-save in ComfyUI.")
-        super().log(level, msg, *args, **kwargs)
+        raise _InvalidWorkflow(
+            "Ambiguous workflow conversion. Re-save in ComfyUI."
+        ) from None
 
 
-_converter.logger = _Diagnostics(_converter.logger)
+def _load_converter() -> Any:
+    # Keep stricter diagnostics local to this exporter. Other users of the
+    # upstream module retain its normal logging and option normalization.
+    spec = find_spec("comfy_cli.workflow_to_api")
+    if not spec or not spec.loader:
+        raise ImportError("Install the Steersman conversion package.")
+    module: Any = module_from_spec(spec)
+    spec.loader.exec_module(module)
+    module.logger = _Diagnostics(module.logger)
+    normalize = module._normalize_combo_values
+
+    def exact_options(schema: object, inputs: Document) -> None:
+        # A case-insensitive match can select a different file. Check at the
+        # point of normalization, including primitives and expanded subgraphs.
+        original = inputs.copy()
+        normalize(schema, inputs)
+        if inputs != original:
+            raise _InvalidWorkflow("Reselect the exact option in ComfyUI.")
+
+    module._normalize_combo_values = exact_options
+    return module
+
+
+_converter = _load_converter()
 
 
 def _conversion_graph(workflow: dict[str, Any]) -> dict[str, Any]:
@@ -58,20 +79,23 @@ def _conversion_graph(workflow: dict[str, Any]) -> dict[str, Any]:
             ]
             for row in links
         ]
-    targets = {row[0]: (str(row[3]), int(row[4])) for row in links}
+    by_id = {row[0]: row for row in links}
     ids = {str(n["id"]) for n in workflow["nodes"]}
-    if len(targets) != len(links) or any(
-        str(row[1]) not in ids or str(row[3]) not in ids for row in links
-    ):
-        raise _InvalidWorkflow(
-            "Duplicate or dangling workflow links. Reconnect in ComfyUI."
-        )
+    if len(by_id) != len(links):
+        raise _InvalidWorkflow("Duplicate link ID. Re-save in ComfyUI.")
     for node in workflow["nodes"]:
         for index, socket in enumerate(node.get("inputs", [])):
             link = socket.get("link")
-            if link is not None and targets.get(link) != (str(node["id"]), index):
+            if link is None:
+                continue
+            row = by_id.get(link)
+            if (
+                not row
+                or str(row[1]) not in ids
+                or (str(row[3]), int(row[4])) != (str(node["id"]), index)
+            ):
                 raise _InvalidWorkflow(
-                    "Unresolved workflow input link. Reconnect in ComfyUI."
+                    "Unresolved input link. Reconnect or re-save in ComfyUI."
                 )
     return {**workflow, "links": links}
 
@@ -84,6 +108,9 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
             raise _InvalidWorkflow("Duplicate workflow node ID. Re-save in ComfyUI.")
         seen.add(key)
         kind = node["type"]
+        alias = node.get("properties", {}).get("Node name for S&R")
+        if alias != kind and alias in info:
+            raise _InvalidWorkflow("Conflicting node classes. Re-save in ComfyUI.")
         values = node.get("widgets_values")
         if (
             node.get("mode") in (2, 4)
@@ -103,7 +130,11 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
                 )
         saved = _engine.saved_widget_order(node, graph, kind)
         layout = graph.widget_order_for_node(kind, values, saved)
-        if ("widgets_values_form" in node and saved != layout[: len(values)]) or (
+        markers = _engine.saved_widget_order(node)
+        complete = "widgets_values_form" in node or (
+            markers and len(markers) == len(values)
+        )
+        if (complete and markers != layout[: len(values)]) or (
             saved and saved != [k for k in layout if k in saved]
         ):
             raise _InvalidWorkflow(
@@ -164,9 +195,9 @@ def export_workflow(
     client: ComfyUI, workflow: Document, form: Form | None, overrides: Document
 ) -> Export:
     """Resolve form targets and saved settings without submitting a job."""
-    info = client.object_info()
-    token = _converting.set(True)
+    raw = client.object_info()
     try:
+        info = _engine.migrate_default_input(raw)
         graph = _engine.Graph.from_object_info(info)
         _check_layout(graph, info, workflow)
         for definition in (
@@ -200,21 +231,6 @@ def export_workflow(
                 "Check form values against the target widget options."
             )
         prompt = _converter.convert_ui_to_api(_conversion_graph(edited), info)
-        # The converter can silently substitute the first case-insensitive
-        # filename match. Only the exact selected option is safe to submit.
-        for address, slot in slots.items():
-            if slot["type"] != "COMBO" or slot["instance_id"] not in prompt:
-                continue
-            selected = changes.get(address, slot["current_value"])
-            actual = prompt[slot["instance_id"]]["inputs"].get(slot["name"])
-            if (
-                isinstance(selected, str)
-                and isinstance(actual, str)
-                and selected != actual
-            ):
-                raise _InvalidWorkflow(
-                    "Saved option changed during conversion. Reselect it in ComfyUI."
-                )
         if not prompt or not graph.validate_workflow(prompt)["valid"]:
             raise _InvalidWorkflow(
                 "Invalid prompt. Check installed nodes, links and widget values in ComfyUI."
@@ -235,5 +251,3 @@ def export_workflow(
         raise ValueError(
             "Cannot export workflow. Check /object_info and re-save in ComfyUI."
         ) from None
-    finally:
-        _converting.reset(token)

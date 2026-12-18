@@ -384,6 +384,8 @@ def test_default_export(
         "missing",
         "conflict",
         "case",
+        "markers",
+        "alias",
     ],
 )
 def test_reject_export(
@@ -433,6 +435,14 @@ def test_reject_export(
         graph["nodes"][0]["widgets_values_form"] = dict(
             order=["height", "width", "batch_size", "color"]
         )
+    if fault == "alias":
+        graph["nodes"][0]["properties"]["Node name for S&R"] = "ImageScale"
+    if fault == "markers":
+        spec = catalog["EmptyImage"]
+        order = spec["input_order"]["required"]
+        graph["nodes"][0]["inputs"] = [dict(name=k, widget=dict(name=k)) for k in order]
+        order.insert(2, "new")
+        spec["input"]["required"]["new"] = ["INT", {"default": 32}]
     if fault == "case":
         catalog["ImageScale"]["input"]["required"]["crop"] = [["CENTER", "Center"]]
     if fault == "group":
