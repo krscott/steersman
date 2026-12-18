@@ -17,6 +17,27 @@
   let index = $state(0)
   let open = $state(false)
 
+  let replaying = $state<GalleryImage>()
+  let failure = $state<{item: GalleryImage, message: string}>()
+
+  async function replay(item: GalleryImage) {
+    if (pending || replaying || !item.replay) return
+    failure = undefined
+    replaying = item
+    try {
+      const response = await fetch(item.replay, {
+        method: 'POST', redirect: 'error', headers: {'X-Steersman': 'replay'}
+      })
+      const result = await response.json()
+      if (response.ok) images[images.indexOf(item)] = result
+      else failure = {item, message: result.detail}
+    } catch {
+      failure = {item, message: 'Connection lost. Check ComfyUI history and reload the gallery before replaying again.'}
+    } finally {
+      replaying = undefined
+    }
+  }
+
   function prepend(items: GalleryImage[]) {
     if (open) index += items.length
     images = [...items, ...images]
@@ -49,7 +70,7 @@
 {:then name}
 <div class="studio">
   <aside>
-    <Generator onPending={count => pending = count} onSaved={prepend} />
+    <Generator replaying={!!replaying} onPending={count => pending = count} onSaved={prepend} />
   </aside>
   <div class="gallery">
     <div class="heading">
@@ -69,7 +90,10 @@
         <button class="tile" onclick={() => show(i)}>
           <Picture {...item} />
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
-          {#if !item.original}<span>Original missing</span>{/if}
+          {#if replaying === item}<span role="status">Replaying…</span>
+          {:else if failure?.item === item}<span>Replay failed</span>
+          {:else if !item.original}<span>Original missing</span>
+          {:else if item.changed}<span>Restored file differs</span>{/if}
         </button>
       {/each}
     </div>
@@ -86,7 +110,17 @@
           <Picture {...item} full />
           <section>
             <h2>{item.name}</h2>
-            {#if !item.original}<span>Original missing</span>{/if}
+            {#if item.replay}
+              <span>Original missing</span>
+              <p>Replay runs the saved prompt for the whole batch and restores only this image. Results may differ. Only replay trusted companions.</p>
+              {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
+              <button class="replay" disabled={!!pending || !!replaying} onclick={() => replay(item)}>
+                {replaying === item ? 'Replaying…' : 'Replay to restore original'}
+              </button>
+              {#if failure?.item === item}<p role="alert">{failure.message}</p>{/if}
+            {:else if item.changed}
+              <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
+            {/if}
             <dl>
               <dt>Batch</dt><dd>{item.batch}</dd>
               {#if item.seed !== null}<dt>Seed</dt><dd>{item.seed}</dd>{/if}
@@ -141,6 +175,9 @@
   bdi:last-child { flex: none; max-width: 100% }
   :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
+  button.replay { background: #93dbcc; color: #101214; font-weight: 600 }
+  button.replay:hover { background: #afeede }
+  button:disabled { opacity: .65; cursor: wait }
   button:focus-visible { outline: 3px solid #93dbcc }
   button[aria-disabled=true] { color: #929aa5; cursor: default }
   .tile { min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }

@@ -9,6 +9,9 @@
     models: string[]
     tags: string[]
     favorite: boolean
+    replay: string | null
+    verified_position: boolean
+    changed: boolean
   }
 </script>
 
@@ -17,7 +20,7 @@
 
   type Field = { key: string, kind: 'text' | 'integer' | 'number' | 'boolean', value: string }
   type Workflow = { path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
-  let { onPending, onSaved }: { onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
+  let { onPending, onSaved, replaying }: { replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
   let selected = $state('')
@@ -58,7 +61,7 @@
   onMount(() => { void load() })
 
   async function generate() {
-    if (!workflow || pending) return
+    if (!workflow || pending || replaying) return
     error = ''
     saved = ''
     const {path, revision, fields} = workflow
@@ -112,7 +115,7 @@
     {:else}
       <p>This workflow uses its saved settings.</p>
     {/each}
-    <button class="run" onclick={generate}>Generate</button>
+    <button class="run" disabled={replaying} onclick={generate}>Generate</button>
   {:else if !paths.length && !pending && !error}
     <p>No workflows found. Save one in ComfyUI and refresh.</p>
   {/if}
