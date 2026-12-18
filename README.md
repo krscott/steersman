@@ -273,3 +273,11 @@ ID and batch index. Rescanning refreshes previews when the original's size,
 modification time or inode changes. If the original disappears or decoding
 fails, the last good preview remains available. Moving an output within the
 project changes its preview key. Only companions establish history.
+
+## License
+
+Steersman's own code, including the frontend, is licensed under the
+[GNU Affero General Public License version 3 only](LICENSE) (`AGPL-3.0-only`).
+
+The workflow converter from [comfy-cli](https://github.com/Comfy-Org/comfy-cli)
+remains under `GPL-3.0-only`. Other third-party code retains its own licenses.
