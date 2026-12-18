@@ -9,7 +9,7 @@ development dependencies, including setuptools. Its hooks create `.venv` if
 missing, activate it, and install only the local project in editable mode,
 without resolving or downloading Python packages. Each worktree has its own
 editable installation. Agents can run this themselves; no user restart is needed.
-CI sets `PIP_NO_INDEX=1` when creating the environment to enforce this.
+Set `PIP_NO_INDEX=1` when creating the environment to enforce this.
 
 For noninteractive commands, use `nix develop -c <command>`, for example:
 
@@ -42,6 +42,24 @@ dependencies. If stubs are unavailable, use a mypy override scoped to the
 affected module in `pyproject.toml`.
 
 ## Validation
+
+GitHub CI is paused to conserve runner minutes. Before merging, run these
+checks locally on the final revision from the repo root. Merge only if all
+pass. If a check fails or cannot run, report the blocker.
+
+```sh
+export PIP_NO_INDEX=1
+nix develop -c just format --check &&
+nix run -L .#lint &&
+nix develop -c steersman --help &&
+nix develop -c python -m pytest &&
+nix build -L --no-link &&
+nix flake check -L &&
+nix flake show '.?submodules=1'
+```
+
+TODO: Once the repo is public, re-enable `workflow.yml` in GitHub Actions
+and remove this temporary local merge requirement once CI is running again.
 
 | Check | Command |
 |-------|---------|
