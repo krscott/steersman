@@ -912,8 +912,12 @@ def test_generator(
     asyncio.run(check())
 
 
-def test_copy_stops_discovery_on_timeout(
-    tmp_path: Path, catalog: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize("failure", ["timeout", "disconnect", 408, 502, 504])
+def test_copy_stops_discovery_on_outage(
+    failure: str | int,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
     graph = json.loads(WORKFLOW.read_bytes())
@@ -928,6 +932,10 @@ def test_copy_stops_discovery_on_timeout(
         if request.url.path == "/userdata":
             return httpx.Response(200, json=["a.json", "b.json"])
         reads.append(request.url.path)
+        if isinstance(failure, int):
+            return httpx.Response(failure)
+        if failure == "disconnect":
+            raise httpx.RemoteProtocolError("disconnected")
         raise httpx.ReadTimeout("offline")
 
     async def check(client: ComfyUI) -> None:

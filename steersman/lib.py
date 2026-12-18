@@ -395,7 +395,11 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                     graph = client.workflow(path)
                     _, output = resolve(graph, export, {})
                     cached = version, _signature(graph, output)
-                except (httpx.TimeoutException, httpx.NetworkError):
+                except httpx.HTTPStatusError as error:
+                    if error.response.status_code in (408, 502, 504):
+                        return None
+                    continue
+                except httpx.TransportError:
                     # Avoid waiting out the same outage for every saved file.
                     return None
                 except (
