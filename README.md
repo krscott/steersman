@@ -95,6 +95,14 @@ Nix is optional. For manual setup, install Python 3.12 or newer and Just, plus N
 ```sh
 python3 -m venv .venv
 . .venv/bin/activate
+build=$(mktemp -d)
+cp converter/*.* "$build/"
+(
+  cd "$build" &&
+  python -m pip download --only-binary=:all: --no-deps --require-hashes -r requirements.txt &&
+  python unpack.py comfy_cli-*.whl &&
+  python -m pip install .
+)
 python -m pip install -e '.[dev]'
 just init
 just check
@@ -171,16 +179,22 @@ and exporter.
 
 ## Generation backend
 
-Call `steersman.generation.generate(project, client, workflow, export, overrides)`
-with a project directory, an open ComfyUI client, a saved workflow path and
-a trusted exporter. Overrides are optional and keyed by form field. The
-backend reads the workflow and calls `export(graph, form, overrides)` once.
-A production exporter is still needed.
+Call `steersman.generation.generate(project, client, workflow, overrides=values)`
+with a project directory, an open ComfyUI client and a saved workflow path.
+Omit overrides to use saved settings. The default exporter fetches the
+target's `/object_info`, applies named form edits and converts the edited
+graph to a prompt. Positional widgets need the server's `input_order`.
+Re-save legacy seed controls in ComfyUI before exporting. Custom frontend
+JavaScript does not run. To supply another exporter, pass
+`export=callable` accepting `(graph, form, overrides)` and returning an `Export`.
 
-The exporter must use the target frontend and node definitions to validate
-and apply named changes, retain saved defaults and return an `Export` with
-the resolved editable graph, matching API prompt, model references with known
-sources and available component versions. The backend checks the exported
+Nix and the manual setup package the unmodified conversion modules from
+[Comfy-Org/comfy-cli 1.32.0](https://pypi.org/project/comfy-cli/1.32.0/)
+as a separate GPL-3.0-only dependency with its upstream license. Empty package
+initializers avoid importing the CLI. Use a dedicated environment since
+both distributions provide the same Python import name.
+
+The backend checks the exported
 form and named prompt values before submission. Every field must survive
 export, so bypassing an annotated node can prevent submission.
 The backend records all form values

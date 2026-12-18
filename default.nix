@@ -1,6 +1,8 @@
 {
   buildPythonPackage,
   buildNpmPackage,
+  fetchurl,
+  python,
   importNpmLock,
   lib,
   pythonOlder,
@@ -13,6 +15,24 @@
   setuptools,
 }:
 let
+  wheel = fetchurl {
+    url = "https://files.pythonhosted.org/packages/c7/53/db155dafba82a2c87d4d3b6a3150fa7e3f8e3f5e51e4035ff922970e1e4e/comfy_cli-1.32.0-py3-none-any.whl";
+    hash = "sha256-CTpgEIBLqZc3WqYdDwYnczWDfJH9lgQWx1ezD9iOaYY=";
+  };
+  conversion = buildPythonPackage {
+    pname = "steersman-comfy-conversion";
+    version = "1.32.0";
+    src = ./converter;
+    pyproject = true;
+    nativeBuildInputs = [ setuptools ];
+    postPatch = "${python.interpreter} unpack.py ${wheel}";
+    pythonImportsCheck = [
+      "comfy_cli.workflow_to_api"
+      "comfy_cli.cql.engine"
+    ];
+    meta.license = lib.licenses.gpl3Only;
+  };
+
   frontend = buildNpmPackage {
     name = "steersman-frontend";
     src = ./frontend;
@@ -32,6 +52,7 @@ buildPythonPackage {
   nativeBuildInputs = [ setuptools ];
 
   propagatedBuildInputs = [
+    conversion
     fastapi
     httpx
     pillow
