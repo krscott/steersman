@@ -374,11 +374,12 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     @app.get("/api/workflows")
     def workflows() -> list[str]:
         nonlocal index
-        index = {}
+        fresh: dict[str, tuple[bytes, bytes] | None] = {}
+        index = fresh
         try:
-            paths = client.workflows()
-            index = dict.fromkeys(paths)
-            return paths
+            for path in client.workflows():
+                fresh.setdefault(path, None)
+            return sorted(fresh)
         except (httpx.HTTPError, ValueError):
             raise HTTPException(
                 502, "Check the ComfyUI address and connection."
@@ -394,6 +395,9 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                     graph = client.workflow(path)
                     _, output = resolve(graph, export, {})
                     cached = version, _signature(graph, output)
+                except (httpx.TimeoutException, httpx.NetworkError):
+                    # Avoid waiting out the same outage for every saved file.
+                    return None
                 except (
                     httpx.HTTPError,
                     httpx.InvalidURL,

@@ -912,6 +912,41 @@ def test_generator(
     asyncio.run(check())
 
 
+def test_copy_stops_discovery_on_timeout(
+    tmp_path: Path, catalog: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    graph = json.loads(WORKFLOW.read_bytes())
+    _, output = resolve(graph, partial(export_with_catalog, catalog), {})
+    graph["extra"]["steersman_output"] = output.model_dump()
+    (tmp_path / "source.json").write_text(json.dumps(graph))
+    reads: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/object_info":
+            return httpx.Response(200, json=catalog)
+        if request.url.path == "/userdata":
+            return httpx.Response(200, json=["a.json", "b.json"])
+        reads.append(request.url.path)
+        raise httpx.ReadTimeout("offline")
+
+    async def check(client: ComfyUI) -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url="http://127.0.0.1",
+        ) as app:
+            await app.get("/api/workflows")
+            (item,) = (await app.get("/api/project")).json()["images"]
+            response = await app.get("/api/form", params={"path": item["source"]})
+            assert response.json()["matched"] is None
+            assert reads == ["/userdata/workflows/a.json"]
+
+    with httpx.Client(
+        base_url="http://comfy.invalid", transport=httpx.MockTransport(respond)
+    ) as client:
+        asyncio.run(check(ComfyUI(client)))
+
+
 def test_named_widget_copy(
     workflow_posts: list[bytes],
     server: Server,

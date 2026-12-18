@@ -41,7 +41,8 @@ reopen the result with the same settings or detects changes to unrelated inputs.
 
 Copy selects the first saved workflow in path order with the same executable
 nodes, connections, fixed inputs and form mappings. Layout and editable defaults
-can differ. The companion still supplies the workflow and values for Generate.
+can differ. If a selector changes inputs outside the form, Copy treats those
+differences as a separate workflow. Generate uses the companion and your edits.
 Refresh clears cached comparisons and picks up external changes.
 
 If no match is available, enter a new name and choose **Save to ComfyUI**.
