@@ -242,7 +242,8 @@ def export_with_catalog(
                 )
             if field.key in overrides:
                 changes[address] = overrides[field.key]
-        edited, notes = graph.apply_slots(workflow, changes)
+        # A selector rebuilds its dependent widgets. Its address prefixes theirs.
+        edited, notes = graph.apply_slots(workflow, dict(sorted(changes.items())))
         if any(note.get("code") != "dynamic_combo_roster_rebuilt" for note in notes):
             raise _InvalidWorkflow(
                 "Check form values against the target widget options."

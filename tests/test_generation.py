@@ -577,7 +577,7 @@ def test_dynamic_export(
         return
 
     # Switching options rebuilds dependent widgets with their new defaults.
-    fields.insert(0, dict(key="mode", kind="text", node_id=1, input="sampling_mode"))
+    fields.append(dict(key="mode", kind="text", node_id=1, input="sampling_mode"))
     options.append(
         dict(
             key="other",
