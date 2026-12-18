@@ -656,6 +656,7 @@ def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("annotated", [False, True])
 def test_generator(
+    workflow_posts: list[bytes],
     server: Server,
     tmp_path: Path,
     expected_prompt: Document,
@@ -818,6 +819,10 @@ def test_generator(
             assert (
                 await app.post("/api/save", json=dict(job, name="test"))
             ).json() == "test.json"
+            stored = json.loads(workflow_posts[0])
+            assert stored["extra"] == graph["extra"]
+            if annotated:
+                assert stored["nodes"][1]["widgets_values"][1] == saved + 6
             conflict = await app.post("/api/save", json=dict(job, name="test"))
             assert conflict.status_code == 409 and "private" not in conflict.text
             assert metadata.read_bytes() == before
@@ -830,6 +835,7 @@ def test_generator(
 
 
 def test_named_widget_copy(
+    workflow_posts: list[bytes],
     server: Server,
     tmp_path: Path,
     catalog: dict[str, Any],
@@ -839,15 +845,25 @@ def test_named_widget_copy(
     client, script = server
     graph = json.loads(WORKFLOW.read_bytes())
     graph["nodes"][1]["widgets_values"] = dict(
-        upscale_method="area", width=160, height=120, crop="center", custom="keep"
+        upscale_method="area",
+        width=160,
+        height=120,
+        crop="center",
+        custom="keep",
+        videopreview={"keep": True},
     )
     graph["extra"]["steersman"] = dict(
-        version=1, fields=[dict(key="size", kind="integer", node_id=7, input="width")]
+        version=1,
+        fields=[
+            dict(key="size", kind="integer", node_id=7, input="width"),
+            dict(key="batch", kind="integer", node_id=2, input="batch_size"),
+        ],
     )
     _, output = resolve(graph, partial(export_with_catalog, catalog), {})
     graph["extra"]["steersman_output"] = output.model_dump()
     (tmp_path / "source.json").write_text(json.dumps(graph))
-    script.extend([(INFO, 200, json.dumps(catalog).encode())] * 2)
+    info = INFO, 200, json.dumps(catalog).encode()
+    script.append(info)
     origin = "http://127.0.0.1:1234"
 
     async def check() -> None:
@@ -858,12 +874,28 @@ def test_named_widget_copy(
             (item,) = (await app.get("/api/project")).json()["images"]
             form = (await app.get("/api/form", params={"path": item["source"]})).json()
             assert form["fields"][0]["value"] == "160"
-            result = await app.post(
-                "/api/save",
-                headers={"Origin": origin, "X-Steersman": "save"},
-                json=dict(**form, values={"size": "170"}, name="test"),
-            )
-            assert result.status_code == 422
+            for name, size in [("same", "160"), ("edited", "170")]:
+                script.extend(
+                    [
+                        info,
+                        (
+                            f"POST /comfy/userdata/workflows%2F{name}.json?overwrite=false",
+                            200,
+                            json.dumps(f"workflows/{name}.json").encode(),
+                        ),
+                    ]
+                )
+                result = await app.post(
+                    "/api/save",
+                    headers={"Origin": origin, "X-Steersman": "save"},
+                    json=dict(**form, values={"size": size, "batch": "3"}, name=name),
+                )
+                assert result.status_code == 200, result.text
+                stored = json.loads(workflow_posts[-1])
+                assert stored["nodes"][1]["widgets_values"] == graph["nodes"][1][
+                    "widgets_values"
+                ] | {"width": int(size)}
+                assert stored["nodes"][0]["widgets_values"][2] == 3
 
     asyncio.run(check())
 

@@ -96,26 +96,36 @@ class SaveJob(Job):
     name: str
 
 
-def _settings(output: Output) -> str:
-    nodes = {key: (node.class_type, node.inputs) for key, node in output.prompt.items()}
-    return json.dumps([nodes, output.resolved_inputs], sort_keys=True)
+def _settings(output: Output, changes: dict[str, Document], fields: Document) -> str:
+    # A changed selector can add or remove its dotted child inputs.
+    nodes: dict[str, tuple[str, Document]] = {}
+    for key, node in output.prompt.items():
+        names = changes.get(key, {})
+        inputs = {
+            name: value
+            for name, value in node.inputs.items()
+            if name not in names
+            and not any(name.startswith(parent + ".") for parent in names)
+        }
+        nodes[key] = (node.class_type, inputs)
+    return json.dumps([nodes, fields], sort_keys=True)
 
 
-def _check_named_widgets(graph: Document, before: Output, after: Output) -> None:
-    # Editing a named widget can convert the dictionary to a positional
-    # list. Reject conversions that silently discard custom inputs.
-    nodes = graph["nodes"]
-    assert isinstance(nodes, list)
-    for node in nodes:
-        if not isinstance(node, dict) or not isinstance(
-            node.get("widgets_values"), dict
-        ):
+def _restore_named_widgets(
+    graph: Document, edited: Document, changes: dict[str, Document]
+) -> None:
+    # apply_slots validates edits but can turn dictionaries into positional
+    # lists, dropping extension keys that never appear in the API prompt.
+    original, updated = graph["nodes"], edited["nodes"]
+    assert isinstance(original, list) and isinstance(updated, list)
+    for node, target in zip(original, updated, strict=True):
+        assert isinstance(node, dict) and isinstance(target, dict)
+        widgets = node.get("widgets_values")
+        if not isinstance(widgets, dict):
             continue
-        key = str(node["id"])
-        original = before.prompt.get(key)
-        edited = after.prompt.get(key)
-        if original and (not edited or original.inputs.keys() - edited.inputs.keys()):
+        if node["id"] != target["id"]:
             raise ValueError
+        target["widgets_values"] = widgets | changes.get(str(node["id"]), {})
 
 
 def _prepare(
@@ -130,7 +140,9 @@ def _prepare(
     if recorded:
         # A companion already contains the resolved graph. Reapplying unchanged
         # fields can rewrite named widgets or materialize unsaved defaults.
-        if _settings(output) != _settings(recorded):
+        if _settings(output, {}, output.resolved_inputs) != _settings(
+            recorded, {}, recorded.resolved_inputs
+        ):
             raise HTTPException(
                 409,
                 "The workflow no longer matches the recorded settings. Check the companion and installed node versions.",
@@ -176,18 +188,35 @@ def _prepare(
             for f in fields
             if f.value != job.values[f.key]
         }
-        if values:
-            # A selector edit can reset dependent widgets. Apply and verify the
-            # entire displayed form, including fields the user left untouched.
-            edited, output = resolve(graph, export, output.resolved_inputs | values)
-            if recorded:
-                # A selector may rebuild widgets without updating saved layout
-                # markers. Never publish a copy we cannot reopen faithfully.
-                _, reopened = resolve(edited.workflow, export, {})
-                if _settings(reopened) != _settings(output):
-                    raise ValueError
-                _check_named_widgets(graph, recorded, output)
-            return workflow, edited, output
+        if values and annotation:
+            settings = output.resolved_inputs | values
+            if not recorded:
+                edited, output = resolve(graph, export, settings)
+                return workflow, edited, output
+            changes: dict[str, Document] = {}
+            for field in annotation.fields:
+                if field.key in values:
+                    changes.setdefault(str(field.node_id), {})[field.input] = values[
+                        field.key
+                    ]
+            # Reapply dependent fields on edited nodes without rewriting others.
+            overrides = {
+                f.key: settings[f.key]
+                for f in annotation.fields
+                if str(f.node_id) in changes
+            }
+            edited, _ = resolve(graph, export, overrides)
+            _restore_named_widgets(graph, edited.workflow, changes)
+            # Verify the actual reusable graph, including the saved widget order.
+            reopened, checked = resolve(edited.workflow, export, {})
+            if _settings(checked, changes, checked.resolved_inputs) != _settings(
+                recorded, changes, settings
+            ):
+                raise HTTPException(
+                    422,
+                    "This edit changes other saved inputs. Check the workflow in ComfyUI.",
+                )
+            return workflow, reopened, checked
     return workflow, defaults, output
 
 

@@ -27,6 +27,7 @@
   let selected = $state('')
   let pending = $state('')
   let error = $state('')
+  let loadingError = $state(false)
   let saved = $state('')
 
   let copied = $state('')
@@ -59,6 +60,7 @@
     }
     error = ''
     saved = ''
+    loadingError = true
     pending = path ? 'Loading saved settings…' : 'Connecting to ComfyUI…'
     try {
       if (path) {
@@ -91,6 +93,7 @@
     if (!workflow || pending || replaying) return
     error = ''
     saved = ''
+    loadingError = false
     const values = Object.fromEntries(workflow.fields.map(field => [field.key, field.value]))
     if (action === 'save') {
       pending = 'Saving workflow…'
@@ -123,7 +126,7 @@
 </script>
 
 <h2 bind:this={heading} tabindex="-1">Generator</h2>
-{#if error}<p role="alert">{error}</p>{/if}
+{#if error && loadingError}<p role="alert">{error}</p>{/if}
 <fieldset disabled={!!pending}>
   <div class="picker">
     <label>Workflow
@@ -164,6 +167,7 @@
     <p>No workflows found. Save one in ComfyUI and refresh.</p>
   {/if}
 </fieldset>
+{#if error && !loadingError}<p role="alert">{error}</p>{/if}
 <div role="status">{pending || saved}</div>
 
 <style>
