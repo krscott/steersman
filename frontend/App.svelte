@@ -110,7 +110,7 @@
               <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
                 <path d={status.path} />
               </svg>
-              <span class="tooltip" aria-live="polite">{status.label}</span>
+              <span class="tooltip">{status.label}</span>
             </span>
           {/if}
         </button>
@@ -130,7 +130,7 @@
           <section>
             <h2>{item.name}</h2>
             {#if item.replay}
-              <span>Original missing</span>
+              <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
               <p>Replay runs the saved prompt for the whole batch and restores only this image. Results may differ. Only replay trusted companions.</p>
               {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
               <button class="replay" disabled={!!pending || !!replaying} onclick={() => replay(item)}>
@@ -205,8 +205,8 @@
   span { color: #ffcf89; font-size: .9rem }
   .badge, .tooltip { position: absolute; background: #101214; border-radius: .35rem; padding: .3rem }
   .badge { top: 1rem; right: 1rem; display: grid; box-shadow: 0 0 0 1px currentColor }
-  .tooltip { top: calc(100% + .3rem); right: 0; width: max-content; max-width: 7rem; font-size: .8rem; opacity: 0 }
-  .tile:hover .tooltip, .tile:focus-visible .tooltip { opacity: 1 }
+  .tooltip { top: 0; right: 0; width: max-content; max-width: 6.25rem; font-size: .75rem; opacity: 0; pointer-events: none }
+  .badge:hover .tooltip, .tile:focus-visible .tooltip { opacity: 1; pointer-events: auto }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
