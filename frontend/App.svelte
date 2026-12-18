@@ -20,6 +20,20 @@
   let replaying = $state<GalleryImage>()
   let failure = $state<{item: GalleryImage, message: string}>()
 
+  const badges = {
+    missing: { label: 'Original missing', path: 'M3 3l18 18M8 3h11a2 2 0 0 1 2 2v11M3 8v11a2 2 0 0 0 2 2h11M3 17l5-5 4 4' },
+    replaying: { label: 'Replaying…', path: 'M3 10a9 9 0 1 1 1 7M3 4v6h6' },
+    failed: { label: 'Replay failed', path: 'M12 3 2 21h20ZM12 10v4m0 3v.1' },
+    changed: { label: 'Restored file differs', path: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18ZM12 11v5m0-9v.1' }
+  }
+
+  function tileStatus(item: GalleryImage) {
+    if (replaying === item) return badges.replaying
+    if (failure?.item === item) return badges.failed
+    if (!item.original) return badges.missing
+    return item.changed ? badges.changed : null
+  }
+
   async function replay(item: GalleryImage) {
     if (pending || replaying || !item.replay) return
     failure = undefined
@@ -29,7 +43,7 @@
         method: 'POST', redirect: 'error', headers: {'X-Steersman': 'replay'}
       })
       const result = await response.json()
-      if (response.ok) images[images.indexOf(item)] = result
+      if (response.ok) Object.assign(item, result)
       else failure = {item, message: result.detail}
     } catch {
       failure = {item, message: 'Connection lost. Check ComfyUI history and reload the gallery before replaying again.'}
@@ -87,13 +101,18 @@
       {/each}
       {#each images as item, i (item)}
         {@const split = item.name.lastIndexOf('/') + 1}
+        {@const status = tileStatus(item)}
         <button class="tile" onclick={() => show(i)}>
           <Picture {...item} />
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
-          {#if replaying === item}<span role="status">Replaying…</span>
-          {:else if failure?.item === item}<span>Replay failed</span>
-          {:else if !item.original}<span>Original missing</span>
-          {:else if item.changed}<span>Restored file differs</span>{/if}
+          {#if status}
+            <span class="badge">
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d={status.path} />
+              </svg>
+              <span class="tooltip" aria-live="polite">{status.label}</span>
+            </span>
+          {/if}
         </button>
       {/each}
     </div>
@@ -182,8 +201,12 @@
   button:disabled { opacity: .65; cursor: wait }
   button:focus-visible { outline: 3px solid #93dbcc }
   button[aria-disabled=true] { color: #929aa5; cursor: default }
-  .tile { min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }
+  .tile { position: relative; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }
   span { color: #ffcf89; font-size: .9rem }
+  .badge, .tooltip { position: absolute; background: #101214; border-radius: .35rem; padding: .3rem }
+  .badge { top: 1rem; right: 1rem; display: grid; box-shadow: 0 0 0 1px currentColor }
+  .tooltip { top: calc(100% + .3rem); right: 0; width: max-content; max-width: 7rem; font-size: .8rem; opacity: 0 }
+  .tile:hover .tooltip, .tile:focus-visible .tooltip { opacity: 1 }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
