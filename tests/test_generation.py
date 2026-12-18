@@ -490,6 +490,8 @@ def test_reject_export(
             overrides={"size": "private-value" if fault == "kind" else 256},
         )
     assert "private-value" not in str(error.value) + caplog.text
+    if fault == "case":
+        assert "Reselect the exact option" in str(error.value)
 
 
 def test_dynamic_export(

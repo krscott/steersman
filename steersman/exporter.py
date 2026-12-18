@@ -1,6 +1,7 @@
 """Export a saved ComfyUI graph against the connected server's node catalog."""
 
 import logging
+import sys
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import version
@@ -33,6 +34,9 @@ class _Diagnostics(logging.LoggerAdapter[logging.Logger]):
     # The converter reports skipped nodes and dropped values only through its
     # logger. Intercept before level filtering, without formatting private data.
     def log(self, level: int, msg: object, *args: object, **kwargs: Any) -> None:
+        error = sys.exception()
+        if kwargs.get("exc_info") and isinstance(error, _InvalidWorkflow):
+            raise error from None
         raise _InvalidWorkflow(
             "Ambiguous workflow conversion. Re-save in ComfyUI."
         ) from None
