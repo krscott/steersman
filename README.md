@@ -34,7 +34,7 @@ the list and discards edits. Edits apply to the run only.
 Generate runs one batch at a time. You can browse the gallery while waiting.
 Completed images appear in both views. Closing the page does not cancel a
 submission. If the connection drops or saving fails, check ComfyUI history
-and the project before submitting again. Restart to discover partial batches.
+and reload the page for saved results before submitting again. Restart to discover partial batches.
 
 ## ComfyUI client
 

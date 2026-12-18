@@ -101,7 +101,9 @@ def _prepare(
             if f.value != job.values[f.key]
         }
         if values:
-            edited, output = resolve(graph, export, values)
+            # A selector edit can reset dependent widgets. Apply and verify the
+            # entire displayed form, including fields the user left untouched.
+            edited, output = resolve(graph, export, output.resolved_inputs | values)
             return workflow, edited, output
     return workflow, defaults, output
 
@@ -230,6 +232,11 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                         "ComfyUI rejected the prompt. Check the workflow and form values.",
                     ) from None
                 raise
+            if submission.node_errors:
+                raise HTTPException(
+                    502,
+                    f"ComfyUI accepted prompt {submission.prompt_id} with rejected nodes. Check ComfyUI for any outputs before submitting again.",
+                )
             paths = save_batch(directory, submission, resolved.workflow, output)
             entries = discover(directory, batch=paths[0].parent)
             results = [gallery_image(path, entries[path]) for path in paths]

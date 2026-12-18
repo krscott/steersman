@@ -500,8 +500,14 @@ def test_reject_export(
         assert "Reselect the exact option" in str(error.value)
 
 
+@pytest.mark.parametrize("switch_mode", [False, True])
 def test_dynamic_export(
-    server: Server, tmp_path: Path, expected_prompt: Document
+    switch_mode: bool,
+    server: Server,
+    tmp_path: Path,
+    expected_prompt: Document,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     client, script = server
     fields = [dict(key="seed", kind="integer", node_id=1, input="sampling_mode.seed")]
@@ -525,7 +531,7 @@ def test_dynamic_export(
         links=[],
         extra=dict(steersman=dict(version=1, fields=fields)),
     )
-    options = [
+    options: list[dict[str, Any]] = [
         dict(key="on", inputs=dict(required=dict(temperature=["FLOAT"], seed=["INT"])))
     ]
     inputs = dict(
@@ -551,22 +557,66 @@ def test_dynamic_export(
         },
         "_meta": {"title": "TextGenerate"},
     }
+    if not switch_mode:
+        script.extend(
+            [
+                (GET, 200, json.dumps(graph).encode()),
+                (INFO, 200, json.dumps(info).encode()),
+                POST,
+                (HISTORY, 200, history("output")),
+                view("output", image_bytes("PNG")),
+            ]
+        )
+        (path,) = generate(tmp_path, client, "example.json", overrides={"seed": 0})
+        assert (
+            json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][
+                "widgets_values"
+            ][-1]
+            == 0
+        )
+        return
+
+    # Switching options rebuilds dependent widgets with their new defaults.
+    fields.insert(0, dict(key="mode", kind="text", node_id=1, input="sampling_mode"))
+    options.append(
+        dict(
+            key="other",
+            inputs=dict(
+                required=dict(
+                    temperature=["FLOAT", {"default": 0.7}],
+                    seed=["INT", {"default": 42}],
+                )
+            ),
+        )
+    )
+    expected: Any = expected_prompt["1"]
+    expected["inputs"]["sampling_mode"] = "other"
+    expected["inputs"]["sampling_mode.seed"] = 123
     script.extend(
-        [
-            (GET, 200, json.dumps(graph).encode()),
-            (INFO, 200, json.dumps(info).encode()),
-            POST,
-            (HISTORY, 200, history("output")),
-            view("output", image_bytes("PNG")),
-        ]
+        [(GET, 200, json.dumps(graph).encode()), (INFO, 200, json.dumps(info).encode())]
+        * 2
+        + [POST, (HISTORY, 200, history("output")), view("output", image_bytes("PNG"))]
     )
-    (path,) = generate(tmp_path, client, "example.json", overrides={"seed": 0})
-    assert (
-        json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][
-            "widgets_values"
-        ][-1]
-        == 0
-    )
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            form = (await app.get("/api/form?path=example.json")).json()
+            values = {field["key"]: field["value"] for field in form.pop("fields")}
+            assert values == {"mode": "on", "seed": "123"}
+            values["mode"] = "other"
+            result = await app.post(
+                "/api/generate",
+                headers={"Origin": origin, "X-Steersman": "generate"},
+                json=dict(**form, values=values),
+            )
+            assert result.status_code == 200, result.text
+
+    asyncio.run(check())
 
 
 def test_model_override(server: Server, catalog: dict[str, Any]) -> None:

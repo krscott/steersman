@@ -73,7 +73,7 @@
       })
       onSaved(results)
     } catch {
-      error ||= 'Connection lost. Check ComfyUI history and the project before submitting again.'
+      error ||= 'Connection lost. Check ComfyUI history and reload the gallery for saved results before submitting again.'
     } finally {
       pending = ''
     }
