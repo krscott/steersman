@@ -2,6 +2,8 @@
 name = "steersman"
 version = "0.1.0"
 requires-python = ">=3.12"
+license = "AGPL-3.0-only"
+license-files = ["LICENSE"]
 
 dependencies = [
     "steersman-comfy-conversion==1.32.0",
@@ -25,7 +27,7 @@ dev = [
 steersman = "steersman.__main__:main"
 
 [build-system]
-requires = ["setuptools >= 61.2"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [tool.setuptools]

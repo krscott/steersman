@@ -1,6 +1,7 @@
 {
   "name": "steersman",
   "private": true,
+  "license": "AGPL-3.0-only",
   "type": "module",
   "scripts": {
     "build": "svelte-check --tsconfig ./tsconfig.json && vite build"

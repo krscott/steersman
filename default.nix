@@ -39,6 +39,7 @@ let
     npmDeps = importNpmLock { npmRoot = ./frontend; };
     inherit (importNpmLock) npmConfigHook;
     installPhase = "cp -r dist $out";
+    meta.license = lib.licenses.agpl3Only;
   };
 in
 buildPythonPackage {
@@ -74,5 +75,6 @@ buildPythonPackage {
 
   meta = {
     mainProgram = "steersman";
+    license = lib.licenses.agpl3Only;
   };
 }
