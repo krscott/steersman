@@ -172,6 +172,10 @@ class ComfyUI:
         response = self._http.get(f"userdata/{file}").raise_for_status()
         return _document.validate_json(response.content)
 
+    def object_info(self) -> Document:
+        response = self._http.get("object_info").raise_for_status()
+        return _document.validate_json(response.content)
+
     def submit(self, prompt: Document) -> Submission:
         """Queue an API-format prompt once. Never retry an ambiguous submission."""
         response = self._http.post("prompt", json={"prompt": prompt}).raise_for_status()

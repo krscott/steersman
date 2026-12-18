@@ -9,7 +9,8 @@ from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, ExecutionError
 from steersman.companion import ModelReference, parse_companion
-from steersman.form import Form
+from steersman.exporter import export_workflow
+from steersman.form import Form, read_form
 from steersman.generation import Export, generate
 from steersman.project import discover
 
@@ -296,3 +297,303 @@ def test_stable_positions(
         lambda g, f, v: Export(g, expected_prompt, [], {}),
     )
     assert [p.suffix for p in paths] == [".png", ".jpg"]
+
+
+INFO = "GET /comfy/object_info"
+
+
+@pytest.fixture
+def catalog() -> dict[str, Any]:
+    info: dict[str, Any] = json.loads(
+        WORKFLOW.with_name("object_info.json").read_bytes()
+    )
+    for node in info.values():
+        node["input_order"] = {"required": list(node["input"]["required"])}
+    return info
+
+
+@pytest.mark.parametrize("width", [None, 256])
+def test_default_export(
+    server: Server,
+    tmp_path: Path,
+    expected_prompt: Document,
+    catalog: dict[str, Any],
+    width: int | None,
+) -> None:
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["extra"] = {"frontendVersion": "1.2", "other": 42}
+    overrides: Document = {}
+    if width is not None:
+        graph["version"] = 1
+        graph["state"] = dict(
+            lastGroupId=0, lastNodeId=9, lastLinkId=6, lastRerouteId=0
+        )
+        graph["links"] = [
+            dict(
+                zip(
+                    (
+                        "id",
+                        "origin_id",
+                        "origin_slot",
+                        "target_id",
+                        "target_slot",
+                        "type",
+                    ),
+                    row,
+                    strict=True,
+                )
+            )
+            for row in graph["links"]
+        ]
+        graph["extra"]["steersman"] = dict(
+            version=1,
+            fields=[dict(key="size", kind="integer", node_id=7, input="width")],
+        )
+        overrides["size"] = width
+        node: Any = expected_prompt["7"]
+        node["inputs"]["width"] = width
+    script.extend(
+        [
+            (GET, 200, json.dumps(graph).encode()),
+            (INFO, 200, json.dumps(catalog).encode()),
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", image_bytes("PNG")),
+        ]
+    )
+    (path,) = generate(tmp_path, client, "example.json", overrides=overrides)
+    record = json.loads(path.with_suffix(".json").read_bytes())
+    assert record["nodes"][1]["widgets_values"] == ["area", width or 160, 120, "center"]
+    assert record["extra"]["other"] == 42
+    output = record["extra"]["steersman_output"]
+    assert output["versions"] == {"comfy-cli": "1.32.0", "frontend": "1.2"}
+    assert output["resolved_inputs"] == overrides
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        "order",
+        "target",
+        "kind",
+        "node",
+        "control",
+        "group",
+        "duplicate",
+        "missing",
+        "conflict",
+        "case",
+        "markers",
+        "partial",
+        "seed-markers",
+        "alias",
+    ],
+)
+def test_reject_export(
+    server: Server,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    fault: str,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    field = dict(
+        key="size",
+        kind="text" if fault == "kind" else "integer",
+        node_id=7,
+        input="missing" if fault == "target" else "width",
+    )
+    graph["extra"] = {"steersman": dict(version=1, fields=[field])}
+    if fault == "order":
+        del catalog["ImageScale"]["input_order"]
+    if fault == "node":
+        del catalog["EmptyImage"]
+    if fault == "seed-markers":
+        names = ["seed", "steps", "cfg"]
+        graph["nodes"].append(
+            dict(
+                id=10,
+                type="KSampler",
+                inputs=[dict(name=n, widget=dict(name=n)) for n in names],
+                widgets_values=[123, "fixed", 30, 7],
+                pos=[0, 0],
+                size=[120, 120],
+                order=0,
+                mode=0,
+                flags={},
+                properties={},
+            )
+        )
+        settings = dict(
+            seed=["INT", {"control_after_generate": True}],
+            strength=["INT"],
+            steps=["INT"],
+            cfg=["FLOAT", {"default": 8}],
+        )
+        catalog["KSampler"] = dict(
+            input=dict(required=settings),
+            input_order=dict(required=list(settings)),
+            output=[],
+        )
+    if fault == "control":
+        graph["nodes"].append(
+            dict(
+                id=10,
+                type="KSampler",
+                widgets_values=[0, True, 20, 7.0, "private-value"],
+            )
+        )
+        inputs = {
+            "seed": ["INT", {"control_after_generate": True}],
+            "steps": ["INT"],
+            "cfg": ["FLOAT"],
+            "sampler_name": ["STRING"],
+        }
+        catalog["KSampler"] = dict(
+            input=dict(required=inputs),
+            input_order=dict(required=list(inputs)),
+            output=[],
+        )
+    if fault == "duplicate":
+        graph["links"].append([6, 2, 0, 9, 0, "IMAGE"])
+    if fault == "missing":
+        graph["nodes"][1]["inputs"].append(dict(name="height", type="INT", link=7))
+    if fault == "conflict":
+        graph["nodes"][0]["widgets_values_form"] = dict(
+            order=["height", "width", "batch_size", "color"]
+        )
+    if fault == "alias":
+        graph["nodes"][0]["properties"]["Node name for S&R"] = "ImageScale"
+    if fault in ("markers", "partial"):
+        spec = catalog["EmptyImage"]
+        order = spec["input_order"]["required"]
+        graph["nodes"][0]["inputs"] = [dict(name=k, widget=dict(name=k)) for k in order]
+        if fault == "partial":
+            graph["nodes"][0]["inputs"] = graph["nodes"][0]["inputs"][::2]
+        order.insert(2, "new")
+        spec["input"]["required"]["new"] = ["INT", {"default": 32}]
+    if fault == "case":
+        catalog["ImageScale"]["input"]["required"]["crop"] = [["CENTER", "Center"]]
+    if fault == "group":
+        caplog.set_level("CRITICAL", logger="comfy_cli.workflow_to_api")
+        graph["extra"]["groupNodes"] = {"private-value": {}}
+    script.extend(
+        [
+            (GET, 200, json.dumps(graph).encode()),
+            (INFO, 200, json.dumps(catalog).encode()),
+        ]
+    )
+    with pytest.raises(ValueError) as error:
+        generate(
+            tmp_path,
+            client,
+            "example.json",
+            overrides={"size": "private-value" if fault == "kind" else 256},
+        )
+    assert "private-value" not in str(error.value) + caplog.text
+    if fault == "case":
+        assert "Reselect the exact option" in str(error.value)
+
+
+def test_dynamic_export(
+    server: Server, tmp_path: Path, expected_prompt: Document
+) -> None:
+    client, script = server
+    fields = [dict(key="seed", kind="integer", node_id=1, input="sampling_mode.seed")]
+    graph = dict(
+        version=0.4,
+        last_node_id=1,
+        last_link_id=0,
+        nodes=[
+            dict(
+                pos=[0, 0],
+                size=[100, 100],
+                order=0,
+                mode=0,
+                flags={},
+                properties={},
+                id=1,
+                type="TextGenerate",
+                widgets_values=["hello", "on", 0.7, 123],
+            )
+        ],
+        links=[],
+        extra=dict(steersman=dict(version=1, fields=fields)),
+    )
+    options = [
+        dict(key="on", inputs=dict(required=dict(temperature=["FLOAT"], seed=["INT"])))
+    ]
+    inputs = dict(
+        prompt=["STRING"],
+        sampling_mode=["COMFY_DYNAMICCOMBO_V3", dict(options=options)],
+    )
+    info = dict(
+        TextGenerate=dict(
+            input=dict(required=inputs),
+            input_order=dict(required=list(inputs)),
+            output=[],
+            output_node=True,
+        )
+    )
+    expected_prompt.clear()
+    expected_prompt["1"] = {
+        "class_type": "TextGenerate",
+        "inputs": {
+            "prompt": "hello",
+            "sampling_mode": "on",
+            "sampling_mode.temperature": 0.7,
+            "sampling_mode.seed": 0,
+        },
+        "_meta": {"title": "TextGenerate"},
+    }
+    script.extend(
+        [
+            (GET, 200, json.dumps(graph).encode()),
+            (INFO, 200, json.dumps(info).encode()),
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", image_bytes("PNG")),
+        ]
+    )
+    (path,) = generate(tmp_path, client, "example.json", overrides={"seed": 0})
+    assert (
+        json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][
+            "widgets_values"
+        ][-1]
+        == 0
+    )
+
+
+def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["extra"] = dict(
+        steersman=dict(
+            version=1,
+            fields=[dict(key="model", kind="text", node_id=10, input="ckpt_name")],
+        )
+    )
+    graph["nodes"].append(
+        dict(
+            id=10,
+            type="CheckpointLoaderSimple",
+            widgets_values=["old.ckpt"],
+            properties=dict(
+                models=[
+                    dict(name="old.ckpt", url="old"),
+                    dict(name="new.ckpt", url="new"),
+                    {},
+                ]
+            ),
+        )
+    )
+    catalog["CheckpointLoaderSimple"] = dict(
+        input=dict(required=dict(ckpt_name=[["old.ckpt", "new.ckpt"]])),
+        input_order=dict(required=["ckpt_name"]),
+        output=["MODEL"],
+    )
+    script.append((INFO, 200, json.dumps(catalog).encode()))
+    result = export_workflow(client, graph, read_form(graph), {"model": "new.ckpt"})
+    assert result.models == [ModelReference(name="new.ckpt", sources=["new"])]

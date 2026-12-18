@@ -1,0 +1,13 @@
+[project]
+name = "steersman-comfy-conversion"
+version = "1.32.0"
+description = "Conversion modules from Comfy-Org/comfy-cli with empty package initializers"
+license = "GPL-3.0-only"
+license-files = ["LICENSE"]
+
+[project.urls]
+Upstream = "https://github.com/Comfy-Org/comfy-cli"
+
+[build-system]
+requires = ["setuptools>=77"]
+build-backend = "setuptools.build_meta"

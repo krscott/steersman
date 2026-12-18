@@ -6,7 +6,7 @@ import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from copy import deepcopy
-from dataclasses import dataclass
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from uuid import uuid4
@@ -15,19 +15,10 @@ from PIL import Image
 from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, Result, Submission
-from steersman.companion import ModelReference, Output, companion_path, parse_companion
+from steersman.companion import Output, companion_path, parse_companion
+from steersman.exporter import Export as Export
+from steersman.exporter import export_workflow
 from steersman.form import Form, FormField, read_form
-
-
-@dataclass(frozen=True)
-class Export:
-    """Matching editable and executable graphs from a trusted frontend."""
-
-    workflow: Document
-    prompt: Document
-    models: list[ModelReference]
-    versions: dict[str, str]
-
 
 type Exporter = Callable[[Document, Form | None, Document], Export]
 
@@ -140,7 +131,7 @@ def generate(
     project: Path,
     client: ComfyUI,
     workflow: str,
-    export: Exporter,
+    export: Exporter | None = None,
     overrides: Document | None = None,
     *,
     polls: int = 600,
@@ -150,6 +141,8 @@ def generate(
         raise ValueError("At least one history poll is required")
     if not stat.S_ISDIR(project.lstat().st_mode):
         raise NotADirectoryError(project)
+    if export is None:
+        export = partial(export_workflow, client)
     resolved, output = _resolve(client.workflow(workflow), export, overrides or {})
     submission = client.submit(resolved.prompt)
     if submission.node_errors:
