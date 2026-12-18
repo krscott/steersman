@@ -15,10 +15,11 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, JsonValue
 
-from steersman.comfyui import ComfyUI, Document
-from steersman.exporter import export_workflow
-from steersman.form import FormField, read_form
-from steersman.generation import resolve, run_batch
+from steersman.comfyui import ComfyUI, ExecutionError, Submission
+from steersman.companion import Output
+from steersman.exporter import export_with_catalog
+from steersman.form import read_form
+from steersman.generation import Export, resolve, save_batch
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
 
 STATIC = Path(__file__).with_name("static")
@@ -71,21 +72,60 @@ class Job(BaseModel):
     values: dict[str, str]
 
 
-def _revision(graph: Document) -> str:
-    return hashlib.sha256(json.dumps(graph).encode()).hexdigest()
+def _prepare(
+    client: ComfyUI, path: str, job: Job | None = None
+) -> tuple[WorkflowForm, Export, Output]:
+    graph = client.workflow(path)
+    export = partial(export_with_catalog, client.object_info())
+    defaults, output = resolve(graph, export, {})
+    # Widget positions depend on the connected server's node definitions.
+    revision = hashlib.sha256(
+        json.dumps([path, graph, defaults.prompt]).encode()
+    ).hexdigest()
+    annotation = read_form(graph)
+    fields = [
+        Field(key=f.key, kind=f.kind, value=_format(output.resolved_inputs[f.key]))
+        for f in (annotation.fields if annotation else [])
+    ]
+    workflow = WorkflowForm(path=path, revision=revision, fields=fields)
+    if job is not None:
+        if job.revision != revision:
+            raise HTTPException(
+                409, "Workflow changed. Refresh and check its settings."
+            )
+        if set(job.values) != {f.key for f in fields}:
+            raise ValueError
+        values = {
+            f.key: _parse(f, job.values[f.key])
+            for f in fields
+            if f.value != job.values[f.key]
+        }
+        if values:
+            edited, output = resolve(graph, export, values)
+            return workflow, edited, output
+    return workflow, defaults, output
 
 
 def _format(value: JsonValue) -> str:
     return value if isinstance(value, str) else json.dumps(value, allow_nan=False)
 
 
-def _parse(field: FormField, value: str) -> JsonValue:
+def _parse(field: Field, value: str) -> JsonValue:
     if field.kind == "text":
         return value
-    parsed: JsonValue = json.loads(value)
-    if type(parsed) is float and not math.isfinite(parsed):
-        raise ValueError
-    return parsed
+    try:
+        if field.kind == "boolean":
+            if value in ("true", "false"):
+                return value == "true"
+        elif field.kind == "integer" or value.strip().lstrip("+-").isdecimal():
+            return int(value)
+        else:
+            number = float(value)
+            if math.isfinite(number):
+                return number
+    except ValueError:
+        pass
+    raise HTTPException(422, f"Check {field.key} ({field.kind}). Nothing submitted.")
 
 
 def create_app(directory: Path, client: ComfyUI) -> FastAPI:
@@ -140,25 +180,8 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     @app.get("/api/form")
     def form(path: str) -> WorkflowForm:
         try:
-            graph = client.workflow(path)
-            _, output = resolve(graph, partial(export_workflow, client), {})
-            annotation = read_form(graph)
-            return WorkflowForm(
-                path=path,
-                revision=_revision(graph),
-                fields=(
-                    [
-                        Field(
-                            key=f.key,
-                            kind=f.kind,
-                            value=_format(output.resolved_inputs[f.key]),
-                        )
-                        for f in annotation.fields
-                    ]
-                    if annotation
-                    else []
-                ),
-            )
+            workflow, _, _ = _prepare(client, path)
+            return workflow
         except httpx.HTTPError:
             raise HTTPException(
                 502, "Check the connection and refresh workflows."
@@ -177,23 +200,18 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             or request.headers.get("x-steersman") != "generate"
         ):
             raise HTTPException(403)
+        if (
+            not directory.is_dir()
+            or directory.is_symlink()
+            or not os.access(directory, os.W_OK | os.X_OK)
+        ):
+            raise HTTPException(403, "Project is not writable. Nothing submitted.")
+        submission: Submission | None = None
         if not busy.acquire(blocking=False):
             raise HTTPException(409, "A generation is already running.")
         try:
             try:
-                graph = client.workflow(job.path)
-                if job.revision != _revision(graph):
-                    raise HTTPException(
-                        409, "Workflow changed. Refresh and check its settings."
-                    )
-                annotation = read_form(graph)
-                fields = annotation.fields if annotation else []
-                if set(job.values) != {f.key for f in fields}:
-                    raise ValueError
-                values = {f.key: _parse(f, job.values[f.key]) for f in fields}
-                resolved, output = resolve(
-                    graph, partial(export_workflow, client), values
-                )
+                _, resolved, output = _prepare(client, job.path, job)
             except (ValueError, OverflowError):
                 raise HTTPException(
                     422,
@@ -203,17 +221,35 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 raise HTTPException(
                     502, "Check the ComfyUI connection. Nothing submitted."
                 ) from None
-            paths = run_batch(directory, client, resolved, output)
+            try:
+                submission = client.submit(resolved.prompt)
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code == 400:
+                    raise HTTPException(
+                        422,
+                        "ComfyUI rejected the prompt. Check the workflow and form values.",
+                    ) from None
+                raise
+            paths = save_batch(directory, submission, resolved.workflow, output)
             entries = discover(directory, batch=paths[0].parent)
             results = [gallery_image(path, entries[path]) for path in paths]
             images.extend(results)
             return results
         except HTTPException:
             raise
+        except ExecutionError as error:
+            raise HTTPException(
+                502, f"{error}. Check execution details in ComfyUI."
+            ) from None
         except Exception:
+            status = (
+                f"ComfyUI accepted prompt {submission.prompt_id}."
+                if submission
+                else "Submission uncertain."
+            )
             raise HTTPException(
                 502,
-                "Couldn’t confirm all results. Check the ComfyUI queue, history and project before submitting again.",
+                f"{status} Couldn’t confirm all results. Check the queue, history and project before submitting again.",
             ) from None
         finally:
             busy.release()

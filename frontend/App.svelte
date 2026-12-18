@@ -1,41 +1,30 @@
 <script lang="ts">
-  import Generator from './Generator.svelte'
+  import Generator, { type GalleryImage } from './Generator.svelte'
   import Picture from './Picture.svelte'
 
-  type Item = {
-    name: string
-    original: string | null
-    preview: string | null
-    batch: string
-    seed: string | null
-    inputs: string
-    models: string[]
-    tags: string[]
-    favorite: boolean
-  }
-
-  async function load(): Promise<{name: string, images: Item[]}> {
+  let images = $state<GalleryImage[]>([])
+  async function load(): Promise<string> {
     const response = await fetch('/api/project', {cache: 'no-store'})
     if (!response.ok) throw new Error(response.statusText)
-    return response.json()
+    const data = await response.json()
+    images = data.images
+    return data.name
   }
 
-  let project = $state(load())
+  const project = load()
   let generator = $state(false)
   let visited = $state(false)
   let viewer = $state<HTMLDialogElement>()
   let index = $state(0)
   let open = $state(false)
-  let count = $state(0)
 
   function select(next: number) {
-    if (next < 0 || next >= count) return
+    if (next < 0 || next >= images.length) return
     index = next
     viewer?.scrollTo(0, 0)
   }
 
-  function show(i: number, length: number) {
-    count = length
+  function show(i: number) {
     open = true
     viewer?.showModal()
     select(i)
@@ -51,23 +40,24 @@
 
 <svelte:window onkeydown={navigate} />
 <header>Steersman</header>
+{#await project}
+  <p>Opening project…</p>
+{:then name}
+<h1>{name}</h1>
 <nav aria-label="Views">
   <button aria-pressed={!generator} onclick={() => generator = false}>Gallery</button>
   <button aria-pressed={generator} onclick={() => { visited = true; generator = true }}>Generator</button>
 </nav>
 <div hidden={!generator}>
-  {#if visited}<Generator refreshGallery={() => project = load()} />{/if}
+  {#if visited}<Generator onSaved={items => images.push(...items)} />{/if}
 </div>
 <div hidden={generator}>
-{#await project}
-  <p>Opening project…</p>
-{:then {name, images}}
-  <h1>{name}</h1>
+
   {#if images.length}
     <p>{images.length} {images.length === 1 ? 'image' : 'images'}</p>
     <div class="grid">
       {#each images as item, i}
-        <button class="tile" onclick={() => show(i, images.length)}>
+        <button class="tile" onclick={() => show(i)}>
           <Picture {...item} />
           <strong>{item.name}</strong>
           {#if !item.original}<span>Original missing</span>{/if}
@@ -104,10 +94,10 @@
     <h2>No tracked images</h2>
     <p>Open a project with Steersman companion files for PNG, JPEG, GIF or WebP images.</p>
   {/if}
+</div>
 {:catch}
   <p role="alert">Couldn’t load the project. Check that Steersman is running and reload.</p>
 {/await}
-</div>
 
 <style>
   :global(body) {

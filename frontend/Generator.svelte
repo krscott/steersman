@@ -1,17 +1,30 @@
+<script module lang="ts">
+  export type GalleryImage = {
+    name: string
+    original: string | null
+    preview: string | null
+    batch: string
+    seed: string | null
+    inputs: string
+    models: string[]
+    tags: string[]
+    favorite: boolean
+  }
+</script>
+
 <script lang="ts">
   import { onMount } from 'svelte'
   import Picture from './Picture.svelte'
 
   type Field = { key: string, kind: 'text' | 'integer' | 'number' | 'boolean', value: string }
   type Workflow = { path: string, revision: string, fields: Field[] }
-  type Result = { name: string, original: string, preview: string | null }
-  let { refreshGallery }: { refreshGallery: () => void } = $props()
+  let { onSaved }: { onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
   let selected = $state('')
   let pending = $state('')
   let error = $state('')
-  let results = $state<Result[]>([])
+  let results = $state<GalleryImage[]>([])
 
   async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const response = await fetch(url, {cache: 'no-store', redirect: 'error', ...options})
@@ -53,12 +66,12 @@
     const {path, revision, fields} = workflow
     const values = Object.fromEntries(fields.map(field => [field.key, field.value]))
     try {
-      results = await request<Result[]>('/api/generate', {
+      results = await request<GalleryImage[]>('/api/generate', {
         method: 'POST',
         headers: {'Content-Type': 'application/json', 'X-Steersman': 'generate'},
         body: JSON.stringify({path, revision, values})
       })
-      refreshGallery()
+      onSaved(results)
     } catch {
       error ||= 'Connection lost. Check ComfyUI history and the project before submitting again.'
     } finally {

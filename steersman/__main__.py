@@ -38,6 +38,7 @@ def main() -> None:
                 headers=[("Content-Security-Policy", "frame-ancestors 'none'")],
                 host="127.0.0.1",
                 port=0,
+                access_log=False,
                 workers=1,
             )
     except ValueError as error:

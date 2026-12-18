@@ -626,6 +626,13 @@ def test_generator(
         node["inputs"]["width"] = saved + 2
     workflow = (GET, 200, json.dumps(graph).encode())
     info = (INFO, 200, json.dumps(catalog).encode())
+    catalog["EmptyImage"]["input_order"]["required"] = [
+        "width",
+        "batch_size",
+        "height",
+        "color",
+    ]
+    changed = (INFO, 200, json.dumps(catalog).encode())
     png = image_bytes("PNG")
     script.extend(
         [
@@ -636,7 +643,19 @@ def test_generator(
             ),
             workflow,
             info,
-            (GET, 200, b"{}"),
+            workflow,
+            changed,
+            workflow,
+            info,
+            (POST[0], 400, b"private"),
+            workflow,
+            info,
+            POST,
+            (
+                HISTORY,
+                200,
+                b'{"mine":{"status":{"status_str":"error","completed":false,"messages":["private"]},"outputs":{}}}',
+            ),
             workflow,
             info,
             POST,
@@ -667,6 +686,11 @@ def test_generator(
             assert (await app.post(url, json=job)).status_code == 403
             app.headers["Origin"] = origin
             assert (await app.post(url, json=job)).status_code == 409
+            rejected = await app.post(url, json=job)
+            assert rejected.status_code == 422 and "rejected" in rejected.text
+            failed = await app.post(url, json=job)
+            assert failed.status_code == 502 and "mine failed" in failed.text
+            assert "private" not in rejected.text + failed.text
             response = await app.post(url, json=job)
             assert response.status_code == 200, response.text
             (item,) = response.json()

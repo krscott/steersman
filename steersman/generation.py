@@ -137,25 +137,26 @@ def generate(
     polls: int = 600,
 ) -> list[Path]:
     """Submit once. A timeout does not cancel the job or imply it failed."""
-    if export is None:
-        export = partial(export_workflow, client)
-    resolved, output = resolve(client.workflow(workflow), export, overrides or {})
-    return run_batch(project, client, resolved, output, polls=polls)
-
-
-def run_batch(
-    project: Path,
-    client: ComfyUI,
-    resolved: Export,
-    output: Output,
-    *,
-    polls: int = 600,
-) -> list[Path]:
     if polls < 1:
         raise ValueError("At least one history poll is required")
     if not stat.S_ISDIR(project.lstat().st_mode):
         raise NotADirectoryError(project)
-    submission = client.submit(resolved.prompt)
+    if export is None:
+        export = partial(export_workflow, client)
+    resolved, output = resolve(client.workflow(workflow), export, overrides or {})
+    return save_batch(
+        project, client.submit(resolved.prompt), resolved.workflow, output, polls=polls
+    )
+
+
+def save_batch(
+    project: Path,
+    submission: Submission,
+    workflow: Document,
+    output: Output,
+    *,
+    polls: int = 600,
+) -> list[Path]:
     if submission.node_errors:
         raise RuntimeError(
             f"ComfyUI accepted prompt {submission.prompt_id} with node errors. "
@@ -180,7 +181,7 @@ def run_batch(
         output.original_suffix = _suffix(data)
         output.batch_index = index
         original = directory / f"{index}{output.original_suffix}"
-        record = _record(resolved.workflow, output)
+        record = _record(workflow, output)
         if index == 0:
             directory.mkdir()
         with ExitStack() as rollback:

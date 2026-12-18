@@ -207,7 +207,12 @@ def export_workflow(
     client: ComfyUI, workflow: Document, form: Form | None, overrides: Document
 ) -> Export:
     """Resolve form targets and saved settings without submitting a job."""
-    raw = client.object_info()
+    return export_with_catalog(client.object_info(), workflow, form, overrides)
+
+
+def export_with_catalog(
+    raw: Document, workflow: Document, form: Form | None, overrides: Document
+) -> Export:
     try:
         info = _engine.migrate_default_input(raw)
         graph = _engine.Graph.from_object_info(info)

@@ -9,7 +9,7 @@ nix build
 
 Run `steersman [directory]` with no argument to use the current directory.
 Open the printed `http://127.0.0.1:…` URL in your browser. The server chooses
-a free port and runs until you press Ctrl+C. It is intended for one user on
+a free port. Ctrl+C waits for active requests, including generation, to finish. It is intended for one user on
 a trusted machine. Other local users can reach the server.
 
 Steersman scans the project at startup. Restart to pick up external changes. The gallery
