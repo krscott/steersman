@@ -9,7 +9,8 @@ from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, ExecutionError
 from steersman.companion import ModelReference, parse_companion
-from steersman.form import Form
+from steersman.exporter import export_workflow
+from steersman.form import Form, read_form
 from steersman.generation import Export, generate
 from steersman.project import discover
 
@@ -324,6 +325,27 @@ def test_default_export(
     graph["extra"] = {"frontendVersion": "1.2", "other": 42}
     overrides: Document = {}
     if width is not None:
+        graph["version"] = 1
+        graph["state"] = dict(
+            lastGroupId=0, lastNodeId=9, lastLinkId=6, lastRerouteId=0
+        )
+        graph["links"] = [
+            dict(
+                zip(
+                    (
+                        "id",
+                        "origin_id",
+                        "origin_slot",
+                        "target_id",
+                        "target_slot",
+                        "type",
+                    ),
+                    row,
+                    strict=True,
+                )
+            )
+            for row in graph["links"]
+        ]
         graph["extra"]["steersman"] = dict(
             version=1,
             fields=[dict(key="size", kind="integer", node_id=7, input="width")],
@@ -350,7 +372,19 @@ def test_default_export(
 
 
 @pytest.mark.parametrize(
-    "fault", ["order", "target", "kind", "node", "control", "group"]
+    "fault",
+    [
+        "order",
+        "target",
+        "kind",
+        "node",
+        "control",
+        "group",
+        "duplicate",
+        "missing",
+        "conflict",
+        "case",
+    ],
 )
 def test_reject_export(
     server: Server,
@@ -391,7 +425,18 @@ def test_reject_export(
             input_order=dict(required=list(inputs)),
             output=[],
         )
+    if fault == "duplicate":
+        graph["links"].append([6, 2, 0, 9, 0, "IMAGE"])
+    if fault == "missing":
+        graph["nodes"][1]["inputs"].append(dict(name="height", type="INT", link=7))
+    if fault == "conflict":
+        graph["nodes"][0]["widgets_values_form"] = dict(
+            order=["height", "width", "batch_size", "color"]
+        )
+    if fault == "case":
+        catalog["ImageScale"]["input"]["required"]["crop"] = [["CENTER", "Center"]]
     if fault == "group":
+        caplog.set_level("CRITICAL", logger="comfy_cli.workflow_to_api")
         graph["extra"]["groupNodes"] = {"private-value": {}}
     script.extend(
         [
@@ -476,3 +521,36 @@ def test_dynamic_export(
         ][-1]
         == 0
     )
+
+
+def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["extra"] = dict(
+        steersman=dict(
+            version=1,
+            fields=[dict(key="model", kind="text", node_id=10, input="ckpt_name")],
+        )
+    )
+    graph["nodes"].append(
+        dict(
+            id=10,
+            type="CheckpointLoaderSimple",
+            widgets_values=["old.ckpt"],
+            properties=dict(
+                models=[
+                    dict(name="old.ckpt", url="old"),
+                    dict(name="new.ckpt", url="new"),
+                    {},
+                ]
+            ),
+        )
+    )
+    catalog["CheckpointLoaderSimple"] = dict(
+        input=dict(required=dict(ckpt_name=[["old.ckpt", "new.ckpt"]])),
+        input_order=dict(required=["ckpt_name"]),
+        output=["MODEL"],
+    )
+    script.append((INFO, 200, json.dumps(catalog).encode()))
+    result = export_workflow(client, graph, read_form(graph), {"model": "new.ckpt"})
+    assert result.models == [ModelReference(name="new.ckpt", sources=["new"])]

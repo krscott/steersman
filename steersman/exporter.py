@@ -13,7 +13,7 @@ from steersman.form import Form
 
 # The upstream modules lack type stubs. Keep their dynamic API at this boundary.
 _engine = import_module("comfy_cli.cql.engine")
-_converter = import_module("comfy_cli.workflow_to_api")
+_converter: Any = import_module("comfy_cli.workflow_to_api")
 _converting = ContextVar("converting", default=False)
 
 
@@ -31,14 +31,49 @@ class _InvalidWorkflow(ValueError):
     pass
 
 
-def _diagnostic(record: logging.LogRecord) -> bool:
-    # The converter logs skipped nodes and dropped values, sometimes verbatim.
-    if _converting.get() and record.levelno >= logging.WARNING:
-        raise _InvalidWorkflow("Ambiguous workflow conversion. Re-save in ComfyUI.")
-    return True
+class _Diagnostics(logging.LoggerAdapter[logging.Logger]):
+    # The converter reports skipped nodes and dropped values only through its
+    # logger. Intercept before level filtering, without formatting private data.
+    def log(self, level: int, msg: object, *args: object, **kwargs: Any) -> None:
+        if _converting.get():
+            raise _InvalidWorkflow("Ambiguous workflow conversion. Re-save in ComfyUI.")
+        super().log(level, msg, *args, **kwargs)
 
 
-_converter.logger.addFilter(_diagnostic)
+_converter.logger = _Diagnostics(_converter.logger)
+
+
+def _conversion_graph(workflow: dict[str, Any]) -> dict[str, Any]:
+    # The pinned converter reads array links at the top level, even for v1.
+    links = workflow.get("links", [])
+    if workflow["version"] == 1:
+        links = [
+            [
+                row["id"],
+                row["origin_id"],
+                int(row["origin_slot"]),
+                row["target_id"],
+                int(row["target_slot"]),
+                row["type"],
+            ]
+            for row in links
+        ]
+    targets = {row[0]: (str(row[3]), int(row[4])) for row in links}
+    ids = {str(n["id"]) for n in workflow["nodes"]}
+    if len(targets) != len(links) or any(
+        str(row[1]) not in ids or str(row[3]) not in ids for row in links
+    ):
+        raise _InvalidWorkflow(
+            "Duplicate or dangling workflow links. Reconnect in ComfyUI."
+        )
+    for node in workflow["nodes"]:
+        for index, socket in enumerate(node.get("inputs", [])):
+            link = socket.get("link")
+            if link is not None and targets.get(link) != (str(node["id"]), index):
+                raise _InvalidWorkflow(
+                    "Unresolved workflow input link. Reconnect in ComfyUI."
+                )
+    return {**workflow, "links": links}
 
 
 def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) -> None:
@@ -57,7 +92,7 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
             or not values
         ):
             continue
-        values = node["widgets_values"]
+        values = node["widgets_values"]  # Retain the dynamic JSON element type.
         schema = info[kind]
         for section in ("required", "optional"):
             names = schema["input"].get(section, {})
@@ -68,6 +103,12 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
                 )
         saved = _engine.saved_widget_order(node, graph, kind)
         layout = graph.widget_order_for_node(kind, values, saved)
+        if ("widgets_values_form" in node and saved != layout[: len(values)]) or (
+            saved and saved != [k for k in layout if k in saved]
+        ):
+            raise _InvalidWorkflow(
+                "Conflicting saved widget order. Re-save in ComfyUI."
+            )
         if len(values) > len(layout) or any(
             name == "control_after_generate"
             and value not in ("fixed", "randomize", "increment", "decrement")
@@ -79,36 +120,44 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
 
 
 def _models(workflow: dict[str, Any], prompt: dict[str, Any]) -> list[ModelReference]:
-    sources: dict[str, list[str]] = {}
+    catalog: dict[str, list[str]] = {}
+
+    def collect(owner: Document) -> None:
+        items = owner.get("models")
+        if not isinstance(items, list):
+            return
+        for item in items:
+            if not isinstance(item, dict):
+                continue
+            name, url = item.get("name"), item.get("url")
+            if isinstance(name, str) and name.strip():
+                urls = catalog.setdefault(name, [])
+                if isinstance(url, str) and url.strip() and url not in urls:
+                    urls.append(url)
+
+    collect(workflow)
+    for graph in [workflow, *workflow.get("definitions", {}).get("subgraphs", [])]:
+        for node in graph["nodes"]:
+            collect(node.get("properties", {}))
+    names: dict[str, None] = {}
     for node in prompt.values():
-        for name, value in node["inputs"].items():
-            if isinstance(value, str) and (
-                name
-                in {
-                    "ckpt_name",
-                    "unet_name",
-                    "vae_name",
-                    "clip_name",
-                    "lora_name",
-                    "control_net_name",
-                    "model_name",
-                }
-                or (name.startswith("clip_name") and name[9:].isdigit())
-            ):
-                sources.setdefault(value, [])
-    for item in [
-        *workflow.get("models", []),
-        *(
-            m
-            for n in workflow["nodes"]
-            for m in n.get("properties", {}).get("models", [])
-        ),
-    ]:
-        name = item["name"]
-        urls = sources.setdefault(name, [])
-        if item.get("url") and item["url"] not in urls:
-            urls.append(item["url"])
-    return [ModelReference(name=name, sources=urls) for name, urls in sources.items()]
+        for key, value in node["inputs"].items():
+            if not isinstance(value, str) or not value.strip():
+                continue
+            if value in catalog or key.rstrip("0123456789") in {
+                "ckpt_name",
+                "unet_name",
+                "vae_name",
+                "clip_name",
+                "lora_name",
+                "control_net_name",
+                "model_name",
+                "style_model_name",
+                "gligen_name",
+                "hypernetwork_name",
+            }:
+                names[value] = None
+    return [ModelReference(name=name, sources=catalog.get(name, [])) for name in names]
 
 
 def export_workflow(
@@ -146,11 +195,26 @@ def export_workflow(
             if field.key in overrides:
                 changes[address] = overrides[field.key]
         edited, notes = graph.apply_slots(workflow, changes)
-        if notes:
+        if any(note.get("code") != "dynamic_combo_roster_rebuilt" for note in notes):
             raise _InvalidWorkflow(
                 "Check form values against the target widget options."
             )
-        prompt = _converter.convert_ui_to_api(edited, info)
+        prompt = _converter.convert_ui_to_api(_conversion_graph(edited), info)
+        # The converter can silently substitute the first case-insensitive
+        # filename match. Only the exact selected option is safe to submit.
+        for address, slot in slots.items():
+            if slot["type"] != "COMBO" or slot["instance_id"] not in prompt:
+                continue
+            selected = changes.get(address, slot["current_value"])
+            actual = prompt[slot["instance_id"]]["inputs"].get(slot["name"])
+            if (
+                isinstance(selected, str)
+                and isinstance(actual, str)
+                and selected != actual
+            ):
+                raise _InvalidWorkflow(
+                    "Saved option changed during conversion. Reselect it in ComfyUI."
+                )
         if not prompt or not graph.validate_workflow(prompt)["valid"]:
             raise _InvalidWorkflow(
                 "Invalid prompt. Check installed nodes, links and widget values in ComfyUI."
@@ -163,6 +227,7 @@ def export_workflow(
     except _InvalidWorkflow:
         raise
     except ImportError:
+        # Catalog misses can lazily import the CLI’s cloud model lookup.
         raise ValueError(
             "Unsupported converter feature. Check installed models and node options."
         ) from None
