@@ -17,6 +17,41 @@
   let index = $state(0)
   let open = $state(false)
 
+  let replaying = $state<GalleryImage>()
+  let failure = $state<{item: GalleryImage, message: string}>()
+
+  const badges = {
+    missing: { label: 'Original missing', path: 'M3 3l18 18M8 3h11a2 2 0 0 1 2 2v11M3 8v11a2 2 0 0 0 2 2h11M3 17l5-5 4 4' },
+    replaying: { label: 'Replaying…', path: 'M3 10a9 9 0 1 1 1 7M3 4v6h6' },
+    failed: { label: 'Replay failed', path: 'M12 3 2 21h20ZM12 10v4m0 3v.1' },
+    changed: { label: 'Restored file differs', path: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18ZM12 11v5m0-9v.1' }
+  }
+
+  function tileStatus(item: GalleryImage) {
+    if (replaying === item) return badges.replaying
+    if (failure?.item === item) return badges.failed
+    if (!item.original) return badges.missing
+    return item.changed ? badges.changed : null
+  }
+
+  async function replay(item: GalleryImage) {
+    if (pending || replaying || !item.replay) return
+    failure = undefined
+    replaying = item
+    try {
+      const response = await fetch(item.replay, {
+        method: 'POST', redirect: 'error', headers: {'X-Steersman': 'replay'}
+      })
+      const result = await response.json()
+      if (response.ok) Object.assign(item, result)
+      else failure = {item, message: result.detail}
+    } catch {
+      failure = {item, message: 'Connection lost. Check ComfyUI history and reload the gallery before replaying again.'}
+    } finally {
+      replaying = undefined
+    }
+  }
+
   function prepend(items: GalleryImage[]) {
     if (open) index += items.length
     images = [...items, ...images]
@@ -49,7 +84,7 @@
 {:then name}
 <div class="studio">
   <aside>
-    <Generator onPending={count => pending = count} onSaved={prepend} />
+    <Generator replaying={!!replaying} onPending={count => pending = count} onSaved={prepend} />
   </aside>
   <div class="gallery">
     <div class="heading">
@@ -66,10 +101,18 @@
       {/each}
       {#each images as item, i (item)}
         {@const split = item.name.lastIndexOf('/') + 1}
+        {@const status = tileStatus(item)}
         <button class="tile" onclick={() => show(i)}>
           <Picture {...item} />
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
-          {#if !item.original}<span>Original missing</span>{/if}
+          {#if status}
+            <span class="badge">
+              <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                <path d={status.path} />
+              </svg>
+              <span class="tooltip">{status.label}</span>
+            </span>
+          {/if}
         </button>
       {/each}
     </div>
@@ -86,7 +129,19 @@
           <Picture {...item} full />
           <section>
             <h2>{item.name}</h2>
-            {#if !item.original}<span>Original missing</span>{/if}
+            {#if item.replay}
+              <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
+              <p>Replay runs the saved prompt for the whole batch and restores only this image. Results may differ. Only replay trusted companions.</p>
+              {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
+              <button class="replay" disabled={!!pending || !!replaying} onclick={() => replay(item)}>
+                {replaying === item ? 'Replaying…' : 'Replay to restore original'}
+              </button>
+              {#if failure?.item === item}<p role="alert">{failure.message}</p>{/if}
+            {:else if item.changed === null}
+              <span role="status">Restored by batch position. File contents could not be verified.</span>
+            {:else if item.changed}
+              <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
+            {/if}
             <dl>
               <dt>Batch</dt><dd>{item.batch}</dd>
               {#if item.seed !== null}<dt>Seed</dt><dd>{item.seed}</dd>{/if}
@@ -141,10 +196,17 @@
   bdi:last-child { flex: none; max-width: 100% }
   :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
+  button.replay { background: #93dbcc; color: #101214; font-weight: 600 }
+  button.replay:hover { background: #afeede }
+  button:disabled { opacity: .65; cursor: wait }
   button:focus-visible { outline: 3px solid #93dbcc }
   button[aria-disabled=true] { color: #929aa5; cursor: default }
-  .tile { min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }
+  .tile { position: relative; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }
   span { color: #ffcf89; font-size: .9rem }
+  .badge, .tooltip { position: absolute; background: #101214; border-radius: .35rem; padding: .3rem }
+  .badge { top: 1rem; right: 1rem; display: grid; box-shadow: 0 0 0 1px currentColor }
+  .tooltip { top: 0; right: 0; width: max-content; max-width: 6.25rem; font-size: .75rem; opacity: 0; pointer-events: none }
+  .badge:hover .tooltip, .tile:focus-visible .tooltip { opacity: 1; pointer-events: auto }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }

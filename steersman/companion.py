@@ -75,7 +75,16 @@ class Output(_Record):
         return self
 
 
+class ResultIdentity(_Record):
+    node: str
+    index: int = Field(ge=0)
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class Extra(_Extensible):
+    steersman_result: ResultIdentity | None = Field(
+        default=None, exclude_if=lambda value: value is None
+    )
     steersman_output: Output
 
 

@@ -38,6 +38,23 @@ one tile. Completed images replace the tiles. Closing the page does not cancel a
 submission. If the connection drops or saving fails, check ComfyUI history
 and reload the page for saved results before submitting again. Restart to discover partial batches.
 
+## Replay
+
+Open a missing image and choose **Replay to restore original**. Only replay
+trusted projects. ComfyUI executes the companion’s saved API prompt, including
+custom nodes, even if the saved workflow is gone. Make sure the referenced
+models, nodes and input files are available. Replay never installs workflows
+or dependencies. It shares the Generator queue and runs the whole batch,
+saving only the selected image at its original path. The project filesystem
+must support hard links for atomic restoration without overwriting files.
+
+Results can differ even with the same seed. Replay checks the batch size
+and image format. New companions also store the output node, zero-based
+position within that node and original file SHA-256 in `extra.steersman_result`.
+Replay rejects a changed position and reports differing bytes in the current
+session. Older companions rely on batch order alone. Changes to models or
+input files under the same names cannot be detected directly.
+
 ## ComfyUI client
 
 Use `steersman.comfyui.connect()` with a running ComfyUI server. It defaults to

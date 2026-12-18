@@ -1,5 +1,6 @@
 """Run one saved workflow and keep its image batch in a project."""
 
+import hashlib
 import json
 import stat
 import time
@@ -14,8 +15,8 @@ from uuid import uuid4
 from PIL import Image
 from pydantic import JsonValue
 
-from steersman.comfyui import ComfyUI, Document, Result, Submission
-from steersman.companion import Output, companion_path, parse_companion
+from steersman.comfyui import ComfyUI, Document, MediaFile, Result, Submission
+from steersman.companion import Output, ResultIdentity, companion_path, parse_companion
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
 from steersman.form import Form, FormField, read_form
@@ -45,10 +46,14 @@ def _seed(output: Output) -> int | None:
     return seeds.pop() if len(seeds) == 1 else None
 
 
-def _record(graph: Document, output: Output) -> bytes:
+def _record(
+    graph: Document, output: Output, identity: ResultIdentity | None = None
+) -> bytes:
     extra = graph.get("extra", {})
     if not isinstance(extra, dict):
         raise ValueError("Expected a workflow extra object")
+    if identity:
+        extra = {**extra, "steersman_result": identity.model_dump()}
     data = json.dumps(
         {
             **graph,
@@ -122,6 +127,9 @@ def _wait(submission: Submission, polls: int) -> Result:
 def _suffix(data: bytes) -> str:
     suffixes = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
     with Image.open(BytesIO(data), formats=list(suffixes)) as image:
+        # Match the viewer’s integrity check. Pillow needs a fresh decoder after verify.
+        image.verify()
+    with Image.open(BytesIO(data), formats=list(suffixes)) as image:
         image.load()
         assert image.format is not None
         return suffixes[image.format]
@@ -157,6 +165,32 @@ def save_batch(
     *,
     polls: int = 600,
 ) -> list[Path]:
+    files = _files(submission, polls)
+    directory = project / output.batch_id
+    originals: list[Path] = []
+    output.batch_size = len(files)
+    for index, (file, position) in enumerate(files):
+        data = file.download()
+        output.original_suffix = _suffix(data)
+        output.batch_index = index
+        original = directory / f"{index}{output.original_suffix}"
+        identity = ResultIdentity(
+            node=file.node_id, index=position, sha256=hashlib.sha256(data).hexdigest()
+        )
+        record = _record(workflow, output, identity)
+        if index == 0:
+            directory.mkdir()
+        with ExitStack() as rollback:
+            for path, content in ((original, data), (companion_path(original), record)):
+                with path.open("xb") as stream:
+                    rollback.callback(path.unlink)
+                    stream.write(content)
+            rollback.pop_all()
+        originals.append(original)
+    return originals
+
+
+def _files(submission: Submission, polls: int) -> list[tuple[MediaFile, int]]:
     if submission.node_errors:
         raise RuntimeError(
             f"ComfyUI accepted prompt {submission.prompt_id} with node errors. "
@@ -173,22 +207,32 @@ def save_batch(
     if not files:
         raise ValueError("ComfyUI returned no output or temporary image files")
 
-    directory = project / output.batch_id
-    originals: list[Path] = []
-    output.batch_size = len(files)
-    for index, file in enumerate(files):
-        data = file.download()
-        output.original_suffix = _suffix(data)
-        output.batch_index = index
-        original = directory / f"{index}{output.original_suffix}"
-        record = _record(workflow, output)
-        if index == 0:
-            directory.mkdir()
-        with ExitStack() as rollback:
-            for path, content in ((original, data), (companion_path(original), record)):
-                with path.open("xb") as stream:
-                    rollback.callback(path.unlink)
-                    stream.write(content)
-            rollback.pop_all()
-        originals.append(original)
-    return originals
+    positions: dict[str, int] = {}
+    ordered: list[tuple[MediaFile, int]] = []
+    for file in files:
+        position = positions.get(file.node_id, 0)
+        ordered.append((file, position))
+        positions[file.node_id] = position + 1
+    return ordered
+
+
+class ReplayMismatch(ValueError):
+    pass
+
+
+def replay_image(
+    submission: Submission, output: Output, identity: ResultIdentity | None
+) -> bytes:
+    files = _files(submission, 600)
+    if len(files) != output.batch_size:
+        raise ReplayMismatch(
+            f"Expected {output.batch_size} images, received {len(files)}."
+        )
+    file, position = files[output.batch_index]
+    if identity and (file.node_id, position) != (identity.node, identity.index):
+        raise ReplayMismatch("The producing node or image position changed.")
+    data = file.download()
+    suffix = output.original_suffix.lower()
+    if _suffix(data) != (".jpg" if suffix == ".jpeg" else suffix):
+        raise ReplayMismatch(f"Expected {suffix} image data.")
+    return data

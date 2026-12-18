@@ -772,3 +772,101 @@ def test_generator(
             assert (await app.get("/api/project")).json()["images"] == [newest, item]
 
     asyncio.run(check())
+
+
+def test_replay(
+    server: Server,
+    tmp_path: Path,
+    expected_prompt: Document,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    client, script = server
+    png, jpg = image_bytes("PNG"), image_bytes("JPEG")
+    batch = (HISTORY, 200, history("temp", "output"))
+    script.extend(
+        [
+            (GET, 200, WORKFLOW.read_bytes()),
+            POST,
+            batch,
+            view("temp", jpg),
+            view("output", png),
+        ]
+    )
+    first, target = generate(
+        tmp_path,
+        client,
+        "example.json",
+        lambda graph, form, values: Export(graph, expected_prompt, [], {}),
+    )
+    companion = target.with_suffix(".json")
+    record = json.loads(companion.read_bytes())
+    record["extra"]["steersman_output"].update(tags=["keep"], favorite=True)
+    record["extra"]["steersman"] = {"invalid": "unused"}
+    companion.write_text(json.dumps(record))
+    discover(tmp_path)
+    target.unlink()
+    before = {path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()}
+    # The server has no saved workflow or catalog after restart.
+    script.extend(
+        [
+            POST,
+            (HISTORY, 200, history("output")),
+            POST,
+            (HISTORY, 200, batch[2].replace(b'"9"', b'"10"')),
+            POST,
+            batch,
+            view("output", jpg),
+            POST,
+            batch,
+            view("output", png[:-12]),
+            POST,
+            batch,
+            view("output", png + b"changed"),
+        ]
+    )
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            sibling, item = (await app.get("/api/project")).json()["images"]
+            url = item["replay"]
+            assert not item["original"] and item["preview"]
+            assert (await app.post(url)).status_code == 403
+            app.headers.update(
+                {"Origin": "http://example.org", "X-Steersman": "replay"}
+            )
+            assert (await app.post(url)).status_code == 403
+            app.headers["Origin"] = origin
+            prompt = record["extra"]["steersman_output"]["prompt"]
+            prompt["2"]["inputs"]["batch_size"] = 2.0
+            companion.write_text(json.dumps(record))
+            assert (await app.post(url)).status_code == 409
+            companion.write_bytes(before[companion])
+            target.symlink_to(first)
+            assert (await app.post(url)).status_code == 409
+            target.unlink()
+            for reason in ["Expected 2", "producing node", "Expected .png"]:
+                error = await app.post(url)
+                assert error.status_code == 409 and reason in error.text
+                assert not target.exists()
+            assert (await app.post(url)).status_code == 502
+            assert not target.exists()
+            restored = (await app.post(url)).json()
+            assert target.stat().st_mode == first.stat().st_mode
+            assert restored["changed"] and restored["replay"] is None
+            assert restored["tags"] == ["keep"] and restored["favorite"]
+            assert (await app.get(restored["original"])).content == png + b"changed"
+            assert (await app.get("/api/project")).json()["images"] == [
+                sibling,
+                restored,
+            ]
+            assert (await app.post(url)).status_code == 409
+
+    asyncio.run(check())
+    assert {
+        path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()
+    } == before | {target: png + b"changed"}

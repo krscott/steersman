@@ -4,6 +4,8 @@ import math
 import os
 import secrets
 import stat
+from collections.abc import Generator
+from contextlib import ExitStack, contextmanager
 from functools import partial
 from pathlib import Path
 from threading import Lock
@@ -15,11 +17,17 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, JsonValue
 
-from steersman.comfyui import ComfyUI, ExecutionError, Submission
-from steersman.companion import Output
+from steersman.comfyui import ComfyUI, Document, ExecutionError, Submission
+from steersman.companion import Output, companion_path, parse_companion
 from steersman.exporter import export_with_catalog
 from steersman.form import read_form
-from steersman.generation import Export, resolve, save_batch
+from steersman.generation import (
+    Export,
+    ReplayMismatch,
+    replay_image,
+    resolve,
+    save_batch,
+)
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
 
 STATIC = Path(__file__).with_name("static")
@@ -35,6 +43,9 @@ class GalleryImage(BaseModel):
     models: list[str]
     tags: list[str]
     favorite: bool
+    replay: str | None = None
+    verified_position: bool = False
+    changed: bool | None = False
 
 
 class Project(BaseModel):
@@ -146,10 +157,41 @@ def _parse(field: Field, value: str) -> JsonValue:
     raise HTTPException(422, f"Check {field.key} ({field.kind}). Nothing submitted.")
 
 
+def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
+    try:
+        parent = directory
+        for part in path.parent.relative_to(directory).parts:
+            parent /= part
+            if not stat.S_ISDIR(parent.lstat().st_mode):
+                raise ValueError
+        metadata = companion_path(path)
+        if not stat.S_ISDIR(directory.lstat().st_mode):
+            raise ValueError
+        if not stat.S_ISREG(metadata.lstat().st_mode):
+            raise ValueError
+        data = metadata.read_bytes()
+        if hashlib.sha256(data).digest() != digest:
+            raise ValueError
+        if not os.access(parent, os.W_OK | os.X_OK):
+            raise ValueError
+        try:
+            path.lstat()
+        except FileNotFoundError:
+            return data
+    except (OSError, ValueError):
+        pass
+    raise HTTPException(
+        409,
+        "Check for a changed companion, existing original or inaccessible directory. Restart to rescan.",
+    )
+
+
 def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     app = FastAPI(openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
+
+    missing: dict[str, tuple[Path, bytes, GalleryImage]] = {}
 
     def register(path: Path | None) -> str | None:
         if path is None:
@@ -166,7 +208,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
 
     def gallery_image(path: Path, entry: Entry) -> GalleryImage:
         output = entry.companion.extra.steersman_output
-        return GalleryImage(
+        item = GalleryImage(
             name=_label(path.relative_to(directory)),
             original=register(path) if entry.present else None,
             preview=register(entry.preview),
@@ -178,7 +220,13 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             models=[model.name for model in output.models],
             tags=output.tags,
             favorite=output.favorite,
+            verified_position=entry.companion.extra.steersman_result is not None,
         )
+        if not entry.present:
+            token = secrets.token_hex(16)
+            item.replay = f"/api/replay/{token}"
+            missing[token] = path, entry.companion_digest, item
+        return item
 
     images = [
         gallery_image(path, entry)
@@ -211,11 +259,11 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
 
     busy = Lock()
 
-    @app.post("/api/generate")
-    def generate(request: Request, job: Job) -> list[GalleryImage]:
+    @contextmanager
+    def reserve(request: Request, action: str) -> Generator[None]:
         if (
             request.headers.get("origin") != str(request.base_url).rstrip("/")
-            or request.headers.get("x-steersman") != "generate"
+            or request.headers.get("x-steersman") != action
         ):
             raise HTTPException(403)
         if (
@@ -224,28 +272,28 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             or not os.access(directory, os.W_OK | os.X_OK)
         ):
             raise HTTPException(403, "Project is not writable. Nothing submitted.")
-        submission: Submission | None = None
         if not busy.acquire(blocking=False):
             raise HTTPException(409, "A generation is already running.")
         try:
+            yield
+        finally:
+            busy.release()
+
+    @contextmanager
+    def submit(prompt: Document, *, replay: bool) -> Generator[Submission]:
+        submission: Submission | None = None
+        try:
             try:
-                _, resolved, output = _prepare(client, job.path, job)
-            except (ValueError, OverflowError):
-                raise HTTPException(
-                    422,
-                    "Check the form values and saved workflow. Nothing submitted.",
-                ) from None
-            except httpx.HTTPError:
-                raise HTTPException(
-                    502, "Check the ComfyUI connection. Nothing submitted."
-                ) from None
-            try:
-                submission = client.submit(resolved.prompt)
+                submission = client.submit(prompt)
             except httpx.HTTPStatusError as error:
                 if error.response.status_code == 400:
                     raise HTTPException(
                         422,
-                        "ComfyUI rejected the prompt. Check the workflow and form values.",
+                        (
+                            "ComfyUI rejected the prompt. Check nodes, models and source files in ComfyUI."
+                            if replay
+                            else "ComfyUI rejected the prompt. Check the workflow and form values."
+                        ),
                     ) from None
                 raise
             if submission.node_errors:
@@ -253,13 +301,14 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                     502,
                     f"ComfyUI accepted prompt {submission.prompt_id} with rejected nodes. Check ComfyUI for any outputs before submitting again.",
                 )
-            paths = save_batch(directory, submission, resolved.workflow, output)
-            entries = discover(directory, batch=paths[0].parent)
-            results = [gallery_image(path, entries[path]) for path in paths]
-            images[:0] = results
-            return results
+            yield submission
         except HTTPException:
             raise
+        except ReplayMismatch as error:
+            raise HTTPException(
+                409,
+                f"{error} Nothing restored. Check ComfyUI history and installed nodes.",
+            ) from None
         except ExecutionError as error:
             raise HTTPException(
                 502, f"{error}. Check execution details in ComfyUI."
@@ -274,8 +323,71 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 502,
                 f"{status} Couldn’t confirm all results. Check the queue, history and project before submitting again.",
             ) from None
-        finally:
-            busy.release()
+
+    @app.post("/api/replay/{token}")
+    def replay(request: Request, token: str) -> GalleryImage:
+        with reserve(request, "replay"):
+            if token not in missing:
+                raise HTTPException(409, "Replay unavailable. Reload the gallery.")
+            path, digest, item = missing[token]
+            record = parse_companion(_check_target(directory, path, digest))
+            prompt = record.extra.steersman_output.model_dump()["prompt"]
+            with submit(prompt, replay=True) as submission:
+                identity = record.extra.steersman_result
+                data = replay_image(submission, record.extra.steersman_output, identity)
+                _check_target(directory, path, digest)
+                try:
+                    # Use the same umask as Generate. Publish only after close, without replacement.
+                    temp = path.with_name(f".steersman-{secrets.token_hex(16)}.tmp")
+                    with ExitStack() as cleanup:
+                        with temp.open("xb") as stream:
+                            cleanup.callback(temp.unlink)
+                            stream.write(data)
+                        _check_target(directory, path, digest)
+                        os.link(temp, path)
+                except OSError:
+                    raise HTTPException(
+                        409,
+                        "Couldn’t restore the original. Check for an existing file, disk space and write permissions. Restart to rescan.",
+                    ) from None
+                restored = item.model_copy()
+                restored.original = register(path)
+                if not restored.original:
+                    raise HTTPException(
+                        409,
+                        "Restored file unavailable. Check the project and restart to rescan.",
+                    )
+                restored.preview = None
+                restored.changed = (
+                    identity.sha256 != hashlib.sha256(data).hexdigest()
+                    if identity
+                    else None
+                )
+                restored.replay = None
+                images[images.index(item)] = restored
+                del missing[token]
+                return restored
+
+    @app.post("/api/generate")
+    def generate(request: Request, job: Job) -> list[GalleryImage]:
+        with reserve(request, "generate"):
+            try:
+                _, resolved, output = _prepare(client, job.path, job)
+            except (ValueError, OverflowError):
+                raise HTTPException(
+                    422,
+                    "Check the form values and saved workflow. Nothing submitted.",
+                ) from None
+            except httpx.HTTPError:
+                raise HTTPException(
+                    502, "Check the ComfyUI connection. Nothing submitted."
+                ) from None
+            with submit(resolved.prompt, replay=False) as submission:
+                paths = save_batch(directory, submission, resolved.workflow, output)
+                entries = discover(directory, batch=paths[0].parent)
+                results = [gallery_image(path, entries[path]) for path in paths]
+                images[:0] = results
+                return results
 
     @app.get("/api/project")
     def project() -> Project:

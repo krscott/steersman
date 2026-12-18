@@ -23,6 +23,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 @dataclass(frozen=True)
 class Entry:
     companion: Companion
+    companion_digest: bytes
     present: bool
     preview: Path | None
 
@@ -126,7 +127,8 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
             try:
                 if not (metadata := _stat(path)) or not stat.S_ISREG(metadata.st_mode):
                     continue
-                record = parse_companion(path.read_bytes())
+                data = path.read_bytes()
+                record = parse_companion(data)
             except (OSError, ValueError, RecursionError, OverflowError) as error:
                 _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
@@ -140,6 +142,9 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
                 _LOG.warning("Cannot inspect %s: %s", original, error)
                 source = None
             index[original] = Entry(
-                record, source is not None, _preview(root, original, output, source)
+                record,
+                hashlib.sha256(data).digest(),
+                source is not None,
+                _preview(root, original, output, source),
             )
     return index
