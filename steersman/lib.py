@@ -64,6 +64,8 @@ class WorkflowForm(BaseModel):
     path: str
     revision: str
     fields: list[Field]
+    batch_size: str | None = None
+    batch_key: str | None = None
 
 
 class Job(BaseModel):
@@ -88,6 +90,20 @@ def _prepare(
         for f in (annotation.fields if annotation else [])
     ]
     workflow = WorkflowForm(path=path, revision=revision, fields=fields)
+    # Only a single batch input gives an unambiguous placeholder estimate.
+    batches = [
+        (node_id, node.inputs["batch_size"])
+        for node_id, node in output.prompt.items()
+        if "batch_size" in node.inputs
+    ]
+    if len(batches) == 1:
+        node_id, size = batches[0]
+        if type(size) is int:
+            workflow.batch_size = str(size)
+        if annotation:
+            for field in annotation.fields:
+                if str(field.node_id) == node_id and field.input == "batch_size":
+                    workflow.batch_key = field.key
     if job is not None:
         if job.revision != revision:
             raise HTTPException(

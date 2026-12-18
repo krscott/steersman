@@ -606,6 +606,7 @@ def test_dynamic_export(
             base_url=origin,
         ) as app:
             form = (await app.get("/api/form?path=example.json")).json()
+            assert form.pop("batch_size") is None and form.pop("batch_key") is None
             values = {field["key"]: field["value"] for field in form.pop("fields")}
             assert values == {"mode": "on", "seed": "123"}
             values["mode"] = "other"
@@ -669,11 +670,16 @@ def test_generator(
     if annotated:
         graph["extra"]["steersman"] = dict(
             version=1,
-            fields=[dict(key="size", kind="integer", node_id=7, input="width")],
+            fields=[
+                dict(key="size", kind="integer", node_id=7, input="width"),
+                dict(key="Images", kind="integer", node_id=2, input="batch_size"),
+            ],
         )
         graph["nodes"][1]["widgets_values"][1] = saved
         node: Any = expected_prompt["7"]
         node["inputs"]["width"] = saved + 2
+        node = expected_prompt["2"]
+        node["inputs"]["batch_size"] = 3
     workflow = (GET, 200, json.dumps(graph).encode())
     info = (INFO, 200, json.dumps(catalog).encode())
     catalog["EmptyImage"]["input_order"]["required"] = [
@@ -723,12 +729,20 @@ def test_generator(
         ) as app:
             assert (await app.get("/api/workflows")).json() == ["example.json"]
             form = (await app.get("/api/form?path=example.json")).json()
+            assert form.pop("batch_size") == "2"
+            assert form.pop("batch_key") == ("Images" if annotated else None)
             assert form.pop("fields") == (
-                [dict(key="size", kind="integer", value=str(saved))]
+                [
+                    dict(key="size", kind="integer", value=str(saved)),
+                    dict(key="Images", kind="integer", value="2"),
+                ]
                 if annotated
                 else []
             )
-            job = dict(**form, values={"size": str(saved + 2)} if annotated else {})
+            job = dict(
+                **form,
+                values={"size": str(saved + 2), "Images": "3"} if annotated else {},
+            )
             url = "/api/generate"
             assert (await app.post(url, json=job)).status_code == 403
             app.headers["X-Steersman"] = "generate"
