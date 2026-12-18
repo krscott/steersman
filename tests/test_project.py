@@ -10,6 +10,7 @@ import httpx
 import pytest
 from PIL import Image
 
+from steersman.comfyui import connect
 from steersman.lib import create_app
 from steersman.project import discover
 
@@ -201,7 +202,7 @@ def test_gallery(
 
     def client() -> httpx.AsyncClient:
         return httpx.AsyncClient(
-            transport=httpx.ASGITransport(app=create_app(tmp_path)),
+            transport=httpx.ASGITransport(app=create_app(tmp_path, comfy)),
             base_url="http://127.0.0.1",
         )
 
@@ -233,4 +234,5 @@ def test_gallery(
             (record,) = (await broken.get("/api/project")).json()["images"]
             assert (await broken.get(record["original"])).status_code == 404
 
-    asyncio.run(check())
+    with connect() as comfy:
+        asyncio.run(check())

@@ -207,7 +207,12 @@ def export_workflow(
     client: ComfyUI, workflow: Document, form: Form | None, overrides: Document
 ) -> Export:
     """Resolve form targets and saved settings without submitting a job."""
-    raw = client.object_info()
+    return export_with_catalog(client.object_info(), workflow, form, overrides)
+
+
+def export_with_catalog(
+    raw: Document, workflow: Document, form: Form | None, overrides: Document
+) -> Export:
     try:
         info = _engine.migrate_default_input(raw)
         graph = _engine.Graph.from_object_info(info)
@@ -237,7 +242,8 @@ def export_workflow(
                 )
             if field.key in overrides:
                 changes[address] = overrides[field.key]
-        edited, notes = graph.apply_slots(workflow, changes)
+        # A selector rebuilds its dependent widgets. Its address prefixes theirs.
+        edited, notes = graph.apply_slots(workflow, dict(sorted(changes.items())))
         if any(note.get("code") != "dynamic_combo_roster_rebuilt" for note in notes):
             raise _InvalidWorkflow(
                 "Check form values against the target widget options."

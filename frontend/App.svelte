@@ -1,38 +1,34 @@
 <script lang="ts">
+  import Generator, { type GalleryImage } from './Generator.svelte'
   import Picture from './Picture.svelte'
 
-  type Item = {
-    name: string
-    original: string | null
-    preview: string | null
-    batch: string
-    seed: string | null
-    inputs: string
-    models: string[]
-    tags: string[]
-    favorite: boolean
-  }
-
-  async function load(): Promise<{name: string, images: Item[]}> {
+  let images = $state<GalleryImage[]>([])
+  async function load(): Promise<string> {
     const response = await fetch('/api/project', {cache: 'no-store'})
     if (!response.ok) throw new Error(response.statusText)
-    return response.json()
+    const data = await response.json()
+    images = data.images
+    return data.name
   }
 
   const project = load()
+  let pending = $state(0)
   let viewer = $state<HTMLDialogElement>()
   let index = $state(0)
   let open = $state(false)
-  let count = $state(0)
+
+  function prepend(items: GalleryImage[]) {
+    if (open) index += items.length
+    images = [...items, ...images]
+  }
 
   function select(next: number) {
-    if (next < 0 || next >= count) return
+    if (next < 0 || next >= images.length) return
     index = next
     viewer?.scrollTo(0, 0)
   }
 
-  function show(i: number, length: number) {
-    count = length
+  function show(i: number) {
     open = true
     viewer?.showModal()
     select(i)
@@ -50,15 +46,29 @@
 <header>Steersman</header>
 {#await project}
   <p>Opening project…</p>
-{:then {name, images}}
-  <h1>{name}</h1>
-  {#if images.length}
-    <p>{images.length} {images.length === 1 ? 'image' : 'images'}</p>
+{:then name}
+<div class="studio">
+  <aside>
+    <Generator onPending={count => pending = count} onSaved={prepend} />
+  </aside>
+  <div class="gallery">
+    <div class="heading">
+      <h1>{name}</h1>
+      <p>{images.length} {images.length === 1 ? 'image' : 'images'}</p>
+    </div>
+  {#if images.length || pending}
     <div class="grid">
-      {#each images as item, i}
-        <button class="tile" onclick={() => show(i, images.length)}>
+      {#each Array(pending) as _, i}
+        <div class="tile placeholder" aria-hidden="true">
+          <div class="loading"><div class="spinner"></div></div>
+          {pending === 1 ? 'Generating…' : `Image ${i + 1} of ${pending}`}
+        </div>
+      {/each}
+      {#each images as item, i (item)}
+        {@const split = item.name.lastIndexOf('/') + 1}
+        <button class="tile" onclick={() => show(i)}>
           <Picture {...item} />
-          <strong>{item.name}</strong>
+          <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
           {#if !item.original}<span>Original missing</span>{/if}
         </button>
       {/each}
@@ -70,7 +80,7 @@
         <button aria-disabled={index === images.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <button onclick={() => viewer?.close()}>Close</button>
       </nav>
-      {#if open}{#key index}
+      {#if open}{#key images[index]}
         {@const item = images[index]}
         <div class="detail">
           <Picture {...item} full />
@@ -93,6 +103,8 @@
     <h2>No tracked images</h2>
     <p>Open a project with Steersman companion files for PNG, JPEG, GIF or WebP images.</p>
   {/if}
+  </div>
+</div>
 {:catch}
   <p role="alert">Couldn’t load the project. Check that Steersman is running and reload.</p>
 {/await}
@@ -103,31 +115,52 @@
     background: #141619;
     color: #f0f2f4;
     font: 1rem/1.5 system-ui, sans-serif;
-    margin: clamp(1rem, 4vw, 4rem);
+    margin: 0;
     overflow-wrap: anywhere;
   }
+  header + p { padding: 0 1.6rem }
+  header { padding: 1rem 1.6rem; border-bottom: 1px solid #32383f; font-weight: 700 }
+  .studio { display: grid; grid-template-columns: clamp(19rem, 28vw, 25rem) minmax(0,1fr) }
+  aside, .gallery { min-width: 0; padding: 1.5rem }
+  aside { background: #1d2025; border-right: 1px solid #32383f; min-height: calc(100dvh - 6.3rem) }
+  .heading { display: flex; gap: 1rem; justify-content: space-between; align-items: center; margin-bottom: 1.25rem }
+  .heading p { flex: none; font-size: .85rem; margin: 0 }
+  .heading h1 { font-size: 1.1rem; margin: 0 }
+  .placeholder { padding: .65rem; border-radius: .5rem; background: #1e2529; color: #b3c8c5; font-size: .8rem }
+  .loading { width: 100%; aspect-ratio: 1; display: grid; place-items: center; border-radius: .35rem; background: #182023 }
+  .spinner { width: 2rem; height: 2rem; border: 3px solid #39494a; border-top-color: #93dbcc; border-radius: 50%; animation: spin 1s linear infinite }
+  @keyframes spin { to { transform: rotate(360deg) } }
+  @media (prefers-reduced-motion: reduce) { .spinner { animation: none } }
   header, dt { color: #93dbcc; font-size: .8rem; letter-spacing: .08em; text-transform: uppercase }
   h1, h2, p { margin: .5rem 0 }
   p { color: #bbc0ca }
-  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 1rem; margin-top: 2rem }
-  button { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
+  .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 1rem }
+  strong { display: flex; font-size: .8rem; font-weight: 500; width: 100% }
+  bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  bdi:first-child { color: #abb6bf }
+  bdi:last-child { flex: none; max-width: 100% }
+  :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
   button:focus-visible { outline: 3px solid #93dbcc }
   button[aria-disabled=true] { color: #929aa5; cursor: default }
-  .tile { text-align: left; display: flex; flex-direction: column; gap: .5rem }
+  .tile { min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }
   span { color: #ffcf89; font-size: .9rem }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
   dialog::backdrop { background: #000c }
-  nav { display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
-  nav button:last-child { margin-left: auto }
+  dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
+  dialog nav button:last-child { margin-left: auto }
   .detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 26%); height: 80dvh }
   section { padding: 0 1rem; overflow: auto }
   h2 { font-size: 1.15rem }
   dd { margin: .2rem 0 1rem }
   code { white-space: pre-wrap }
   @media (max-width: 48rem) {
+    .studio { display: block }
+    aside, .gallery { padding: 1rem }
+    aside { min-height: 0; border: 0; border-bottom: 1px solid #32383f }
+    .grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,9rem),1fr)); gap: .65rem }
     .detail { grid-template-columns: 100%; grid-template-rows: 48dvh auto; height: auto }
-    nav { font-size: .85rem; gap: .25rem; padding: .4rem }
+    dialog nav { font-size: .85rem; gap: .25rem; padding: .4rem }
     nav button { padding: .7rem .4rem }
   }
 </style>

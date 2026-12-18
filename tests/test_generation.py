@@ -1,8 +1,10 @@
+import asyncio
 import json
 from io import BytesIO
 from pathlib import Path
 from typing import Any
 
+import httpx
 import pytest
 from PIL import Image, UnidentifiedImageError
 from pydantic import JsonValue
@@ -12,6 +14,7 @@ from steersman.companion import ModelReference, parse_companion
 from steersman.exporter import export_workflow
 from steersman.form import Form, read_form
 from steersman.generation import Export, generate
+from steersman.lib import create_app
 from steersman.project import discover
 
 type Server = tuple[ComfyUI, list[tuple[str, int, bytes]]]
@@ -497,8 +500,14 @@ def test_reject_export(
         assert "Reselect the exact option" in str(error.value)
 
 
+@pytest.mark.parametrize("switch_mode", [False, True])
 def test_dynamic_export(
-    server: Server, tmp_path: Path, expected_prompt: Document
+    switch_mode: bool,
+    server: Server,
+    tmp_path: Path,
+    expected_prompt: Document,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     client, script = server
     fields = [dict(key="seed", kind="integer", node_id=1, input="sampling_mode.seed")]
@@ -522,7 +531,7 @@ def test_dynamic_export(
         links=[],
         extra=dict(steersman=dict(version=1, fields=fields)),
     )
-    options = [
+    options: list[dict[str, Any]] = [
         dict(key="on", inputs=dict(required=dict(temperature=["FLOAT"], seed=["INT"])))
     ]
     inputs = dict(
@@ -548,22 +557,67 @@ def test_dynamic_export(
         },
         "_meta": {"title": "TextGenerate"},
     }
+    if not switch_mode:
+        script.extend(
+            [
+                (GET, 200, json.dumps(graph).encode()),
+                (INFO, 200, json.dumps(info).encode()),
+                POST,
+                (HISTORY, 200, history("output")),
+                view("output", image_bytes("PNG")),
+            ]
+        )
+        (path,) = generate(tmp_path, client, "example.json", overrides={"seed": 0})
+        assert (
+            json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][
+                "widgets_values"
+            ][-1]
+            == 0
+        )
+        return
+
+    # Switching options rebuilds dependent widgets with their new defaults.
+    fields.append(dict(key="mode", kind="text", node_id=1, input="sampling_mode"))
+    options.append(
+        dict(
+            key="other",
+            inputs=dict(
+                required=dict(
+                    temperature=["FLOAT", {"default": 0.7}],
+                    seed=["INT", {"default": 42}],
+                )
+            ),
+        )
+    )
+    expected: Any = expected_prompt["1"]
+    expected["inputs"]["sampling_mode"] = "other"
+    expected["inputs"]["sampling_mode.seed"] = 123
     script.extend(
-        [
-            (GET, 200, json.dumps(graph).encode()),
-            (INFO, 200, json.dumps(info).encode()),
-            POST,
-            (HISTORY, 200, history("output")),
-            view("output", image_bytes("PNG")),
-        ]
+        [(GET, 200, json.dumps(graph).encode()), (INFO, 200, json.dumps(info).encode())]
+        * 2
+        + [POST, (HISTORY, 200, history("output")), view("output", image_bytes("PNG"))]
     )
-    (path,) = generate(tmp_path, client, "example.json", overrides={"seed": 0})
-    assert (
-        json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][
-            "widgets_values"
-        ][-1]
-        == 0
-    )
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            form = (await app.get("/api/form?path=example.json")).json()
+            assert form.pop("batch_size") is None and form.pop("batch_key") is None
+            values = {field["key"]: field["value"] for field in form.pop("fields")}
+            assert values == {"mode": "on", "seed": "123"}
+            values["mode"] = "other"
+            result = await app.post(
+                "/api/generate",
+                headers={"Origin": origin, "X-Steersman": "generate"},
+                json=dict(**form, values=values),
+            )
+            assert result.status_code == 200, result.text
+
+    asyncio.run(check())
 
 
 def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
@@ -597,3 +651,124 @@ def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
     script.append((INFO, 200, json.dumps(catalog).encode()))
     result = export_workflow(client, graph, read_form(graph), {"model": "new.ckpt"})
     assert result.models == [ModelReference(name="new.ckpt", sources=["new"])]
+
+
+@pytest.mark.parametrize("annotated", [False, True])
+def test_generator(
+    server: Server,
+    tmp_path: Path,
+    expected_prompt: Document,
+    catalog: dict[str, Any],
+    annotated: bool,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    saved = 2**63 + 1
+    if annotated:
+        graph["extra"]["steersman"] = dict(
+            version=1,
+            fields=[
+                dict(key="size", kind="integer", node_id=7, input="width"),
+                dict(key="Images", kind="integer", node_id=2, input="batch_size"),
+            ],
+        )
+        graph["nodes"][1]["widgets_values"][1] = saved
+        node: Any = expected_prompt["7"]
+        node["inputs"]["width"] = saved + 2
+        node = expected_prompt["2"]
+        node["inputs"]["batch_size"] = 3
+    workflow = (GET, 200, json.dumps(graph).encode())
+    info = (INFO, 200, json.dumps(catalog).encode())
+    catalog["EmptyImage"]["input_order"]["required"] = [
+        "width",
+        "batch_size",
+        "height",
+        "color",
+    ]
+    changed = (INFO, 200, json.dumps(catalog).encode())
+    png = image_bytes("PNG")
+    script.extend(
+        [
+            (
+                "GET /comfy/userdata?dir=workflows&recurse=true",
+                200,
+                b'["example.json"]',
+            ),
+            workflow,
+            info,
+            workflow,
+            changed,
+            workflow,
+            info,
+            (POST[0], 400, b"private"),
+            workflow,
+            info,
+            POST,
+            (
+                HISTORY,
+                200,
+                b'{"mine":{"status":{"status_str":"error","completed":false,"messages":["private"]},"outputs":{}}}',
+            ),
+            workflow,
+            info,
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", png),
+            workflow,
+            info,
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", png),
+            ("GET /comfy/userdata?dir=workflows&recurse=true", 503, b"private"),
+        ]
+    )
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            assert (await app.get("/api/workflows")).json() == ["example.json"]
+            form = (await app.get("/api/form?path=example.json")).json()
+            assert form.pop("batch_size") == "2"
+            assert form.pop("batch_key") == ("Images" if annotated else None)
+            assert form.pop("fields") == (
+                [
+                    dict(key="size", kind="integer", value=str(saved)),
+                    dict(key="Images", kind="integer", value="2"),
+                ]
+                if annotated
+                else []
+            )
+            job = dict(
+                **form,
+                values={"size": str(saved + 2), "Images": "3"} if annotated else {},
+            )
+            url = "/api/generate"
+            assert (await app.post(url, json=job)).status_code == 403
+            app.headers["X-Steersman"] = "generate"
+            app.headers["Origin"] = "http://127.0.0.1:9999"
+            assert (await app.post(url, json=job)).status_code == 403
+            app.headers["Origin"] = origin
+            assert (await app.post(url, json=job)).status_code == 409
+            rejected = await app.post(url, json=job)
+            assert rejected.status_code == 422 and "rejected" in rejected.text
+            failed = await app.post(url, json=job)
+            assert failed.status_code == 502 and "mine failed" in failed.text
+            assert "private" not in rejected.text + failed.text
+            response = await app.post(url, json=job)
+            assert response.status_code == 200, response.text
+            (item,) = response.json()
+            assert (await app.get(item["original"])).content == png
+            assert (await app.get(item["preview"])).status_code == 200
+            (newest,) = (await app.post(url, json=job)).json()
+            assert newest["name"] != item["name"]
+            failure = await app.get("/api/workflows")
+            assert failure.status_code == 502 and "private" not in failure.text
+            assert (await app.get("/api/project")).json()["images"] == [newest, item]
+
+    asyncio.run(check())
