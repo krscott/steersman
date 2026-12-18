@@ -1,5 +1,6 @@
 import asyncio
 import json
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,9 @@ from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, ExecutionError
 from steersman.companion import ModelReference, parse_companion
-from steersman.exporter import export_workflow
+from steersman.exporter import export_with_catalog, export_workflow
 from steersman.form import Form, read_form
-from steersman.generation import Export, generate
+from steersman.generation import Export, generate, resolve
 from steersman.lib import create_app
 from steersman.project import discover
 
@@ -779,6 +780,7 @@ def test_generator(
                 original.unlink()
             script.extend(
                 [
+                    changed,
                     info,
                     info,
                     POST,
@@ -786,6 +788,8 @@ def test_generator(
                     view("output", png),
                 ]
             )
+            stale = await app.get("/api/form", params={"path": item["source"]})
+            assert stale.status_code == 409
             copied = (
                 await app.get("/api/form", params={"path": item["source"]})
             ).json()
@@ -821,6 +825,45 @@ def test_generator(
             assert (
                 await app.post("/api/save", json=dict(job, name="test"))
             ).status_code == 409
+
+    asyncio.run(check())
+
+
+def test_named_widget_copy(
+    server: Server,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["nodes"][1]["widgets_values"] = dict(
+        upscale_method="area", width=160, height=120, crop="center", custom="keep"
+    )
+    graph["extra"]["steersman"] = dict(
+        version=1, fields=[dict(key="size", kind="integer", node_id=7, input="width")]
+    )
+    _, output = resolve(graph, partial(export_with_catalog, catalog), {})
+    graph["extra"]["steersman_output"] = output.model_dump()
+    (tmp_path / "source.json").write_text(json.dumps(graph))
+    script.extend([(INFO, 200, json.dumps(catalog).encode())] * 2)
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            (item,) = (await app.get("/api/project")).json()["images"]
+            form = (await app.get("/api/form", params={"path": item["source"]})).json()
+            assert form["fields"][0]["value"] == "160"
+            result = await app.post(
+                "/api/save",
+                headers={"Origin": origin, "X-Steersman": "save"},
+                json=dict(**form, values={"size": "170"}, name="test"),
+            )
+            assert result.status_code == 422
 
     asyncio.run(check())
 

@@ -72,6 +72,7 @@
       }
     } catch {
       error ||= 'Couldn’t load workflows. Check Steersman and ComfyUI, then refresh.'
+      if (source) error = "Couldn’t copy " + source + ". " + error
     } finally {
       pending = ''
     }
@@ -122,6 +123,7 @@
 </script>
 
 <h2 bind:this={heading} tabindex="-1">Generator</h2>
+{#if error}<p role="alert">{error}</p>{/if}
 <fieldset disabled={!!pending}>
   <div class="picker">
     <label>Workflow
@@ -163,7 +165,6 @@
   {/if}
 </fieldset>
 <div role="status">{pending || saved}</div>
-{#if error}<p role="alert">{error}</p>{/if}
 
 <style>
   h2 { margin: 0 0 1.25rem; font-size: 1.1rem }

@@ -1,5 +1,6 @@
 """Synchronous access to a running ComfyUI server."""
 
+import json
 import ntpath
 import re
 from collections.abc import Generator
@@ -189,7 +190,8 @@ class ComfyUI:
         response = self._http.post(
             "userdata/" + quote(path, safe=""),
             params={"overwrite": "false"},
-            json=graph,
+            content=json.dumps(graph, allow_nan=False).encode(),
+            headers={"Content-Type": "application/json"},
         )
         if response.status_code == 409:
             raise FileExistsError

@@ -96,15 +96,45 @@ class SaveJob(Job):
     name: str
 
 
+def _settings(output: Output) -> str:
+    nodes = {key: (node.class_type, node.inputs) for key, node in output.prompt.items()}
+    return json.dumps([nodes, output.resolved_inputs], sort_keys=True)
+
+
+def _check_named_widgets(graph: Document, before: Output, after: Output) -> None:
+    # Editing a named widget can convert the dictionary to a positional
+    # list. Reject conversions that silently discard custom inputs.
+    nodes = graph["nodes"]
+    assert isinstance(nodes, list)
+    for node in nodes:
+        if not isinstance(node, dict) or not isinstance(
+            node.get("widgets_values"), dict
+        ):
+            continue
+        key = str(node["id"])
+        original = before.prompt.get(key)
+        edited = after.prompt.get(key)
+        if original and (not edited or original.inputs.keys() - edited.inputs.keys()):
+            raise ValueError
+
+
 def _prepare(
     client: ComfyUI,
     path: str,
     graph: Document,
-    settings: Document,
+    recorded: Output | None,
     job: Job | None = None,
 ) -> tuple[WorkflowForm, Export, Output]:
     export = partial(export_with_catalog, client.object_info())
-    defaults, output = resolve(graph, export, settings)
+    defaults, output = resolve(graph, export, {})
+    if recorded:
+        # A companion already contains the resolved graph. Reapplying unchanged
+        # fields can rewrite named widgets or materialize unsaved defaults.
+        if _settings(output) != _settings(recorded):
+            raise HTTPException(
+                409,
+                "The workflow no longer matches the recorded settings. Check the companion and installed node versions.",
+            )
     # Widget positions depend on the connected server's node definitions.
     revision = hashlib.sha256(
         json.dumps([path, graph, defaults.prompt]).encode()
@@ -132,7 +162,12 @@ def _prepare(
     if job is not None:
         if job.revision != revision:
             raise HTTPException(
-                409, "Workflow changed. Refresh and check its settings."
+                409,
+                (
+                    "Workflow changed. Copy the image again."
+                    if recorded
+                    else "Workflow changed. Refresh and check its settings."
+                ),
             )
         if set(job.values) != {f.key for f in fields}:
             raise ValueError
@@ -145,6 +180,13 @@ def _prepare(
             # A selector edit can reset dependent widgets. Apply and verify the
             # entire displayed form, including fields the user left untouched.
             edited, output = resolve(graph, export, output.resolved_inputs | values)
+            if recorded:
+                # A selector may rebuild widgets without updating saved layout
+                # markers. Never publish a copy we cannot reopen faithfully.
+                _, reopened = resolve(edited.workflow, export, {})
+                if _settings(reopened) != _settings(output):
+                    raise ValueError
+                _check_named_widgets(graph, recorded, output)
             return workflow, edited, output
     return workflow, defaults, output
 
@@ -171,9 +213,7 @@ def _parse(field: Field, value: str) -> JsonValue:
     raise HTTPException(422, f"Check {field.key} ({field.kind}). Nothing submitted.")
 
 
-def _check_target(
-    directory: Path, path: Path, digest: bytes, *, replay: bool = True
-) -> bytes:
+def _read_companion(directory: Path, path: Path, digest: bytes) -> bytes:
     try:
         parent = directory
         for part in path.parent.relative_to(directory).parts:
@@ -188,9 +228,17 @@ def _check_target(
         data = metadata.read_bytes()
         if hashlib.sha256(data).digest() != digest:
             raise ValueError
-        if not replay:
-            return data
-        if not os.access(parent, os.W_OK | os.X_OK):
+        return data
+    except (OSError, ValueError):
+        raise HTTPException(
+            409, "Companion changed or unavailable. Restart to rescan."
+        ) from None
+
+
+def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
+    data = _read_companion(directory, path, digest)
+    try:
+        if not os.access(path.parent, os.W_OK | os.X_OK):
             raise ValueError
         try:
             path.lstat()
@@ -200,7 +248,7 @@ def _check_target(
         pass
     raise HTTPException(
         409,
-        "Check for a changed companion, existing original or inaccessible directory. Restart to rescan.",
+        "Check for an existing original or inaccessible directory. Restart to rescan.",
     )
 
 
@@ -270,19 +318,16 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     ) -> tuple[WorkflowForm, Export, Output]:
         # Gallery tokens cannot collide with saved workflow paths ending in .json.
         if path in sources:
-            data = _check_target(directory, *sources[path], replay=False)
+            data = _read_companion(directory, *sources[path])
             graph: Document = json.loads(data)
             extra = graph["extra"]
             assert isinstance(extra, dict)
-            output = extra.pop("steersman_output")
-            assert isinstance(output, dict)
+            recorded = Output.model_validate(extra.pop("steersman_output"))
             extra.pop("steersman_result", None)
-            settings = output["resolved_inputs"]
-            assert isinstance(settings, dict)
-            return _prepare(client, path, graph, settings, job)
+            return _prepare(client, path, graph, recorded, job)
         if not path.lower().endswith(".json"):
             raise HTTPException(409, "Source unavailable. Reload the gallery.")
-        return _prepare(client, path, client.workflow(path), {}, job)
+        return _prepare(client, path, client.workflow(path), None, job)
 
     @app.get("/api/form")
     def form(path: str) -> WorkflowForm:
