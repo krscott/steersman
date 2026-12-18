@@ -21,11 +21,9 @@ Run Python tools such as pytest and mypy with `python -m <tool>` so they use the
 active environment and can find its installed packages.
 
 Run `pyright` directly. In the Nix shell, Nix supplies the Node program and the
-creation hook skips pip dependencies. For manual setup, run
-`python -m pip install -e '.[dev]'` to install the Python wrapper, which provides
-the same command.
-It may download Node and pyright on first use. Nix is optional; install Just
-separately when working without it.
+creation hook skips pip dependencies. For manual setup, follow the README to install
+the conversion dependency before the project and its dev extra. The Python
+pyright wrapper may download Node and pyright on first use.
 
 ## Dependencies
 
