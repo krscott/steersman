@@ -385,6 +385,7 @@ def test_default_export(
         "conflict",
         "case",
         "markers",
+        "partial",
         "seed-markers",
         "alias",
     ],
@@ -465,10 +466,12 @@ def test_reject_export(
         )
     if fault == "alias":
         graph["nodes"][0]["properties"]["Node name for S&R"] = "ImageScale"
-    if fault == "markers":
+    if fault in ("markers", "partial"):
         spec = catalog["EmptyImage"]
         order = spec["input_order"]["required"]
         graph["nodes"][0]["inputs"] = [dict(name=k, widget=dict(name=k)) for k in order]
+        if fault == "partial":
+            graph["nodes"][0]["inputs"] = graph["nodes"][0]["inputs"][::2]
         order.insert(2, "new")
         spec["input"]["required"]["new"] = ["INT", {"default": 32}]
     if fault == "case":

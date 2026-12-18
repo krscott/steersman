@@ -142,6 +142,12 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
             conflict = markers != filled
         else:
             conflict = bool(markers) and markers != [k for k in filled if k in markers]
+            if len(values) < len(layout):
+                # An omitted editable widget could be a new input anywhere
+                # in the catalog. Only accept a corroborated saved prefix.
+                editable = set(graph.editable_widget_names(kind, values, saved))
+                if editable.difference(filled):
+                    conflict = markers != [k for k in filled if k in editable]
         if conflict:
             raise _InvalidWorkflow(
                 "Conflicting saved widget order. Re-save in ComfyUI."

@@ -184,6 +184,8 @@ with a project directory, an open ComfyUI client and a saved workflow path.
 Omit overrides to use saved settings. The default exporter fetches the
 target's `/object_info`, applies named form edits and converts the edited
 graph to a prompt. Positional widgets need the server's `input_order`.
+If the server lists more editable widgets than the workflow saves,
+the saved order must identify each value to prevent shifted settings.
 Re-save legacy seed controls in ComfyUI before exporting. Custom frontend
 JavaScript does not run. To supply another exporter, pass
 `export=callable` accepting `(graph, form, overrides)` and returning an `Export`.
