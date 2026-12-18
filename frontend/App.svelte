@@ -65,9 +65,10 @@
         </div>
       {/each}
       {#each images as item, i (item)}
+        {@const split = item.name.lastIndexOf('/') + 1}
         <button class="tile" onclick={() => show(i)}>
           <Picture {...item} />
-          <strong title={item.name}>{item.name}</strong>
+          <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
           {#if !item.original}<span>Original missing</span>{/if}
         </button>
       {/each}
@@ -117,6 +118,7 @@
     margin: 0;
     overflow-wrap: anywhere;
   }
+  header + p { padding: 0 1.6rem }
   header { padding: 1rem 1.6rem; border-bottom: 1px solid #32383f; font-weight: 700 }
   .studio { display: grid; grid-template-columns: clamp(19rem, 28vw, 25rem) minmax(0,1fr) }
   aside, .gallery { min-width: 0; padding: 1.5rem }
@@ -133,7 +135,10 @@
   h1, h2, p { margin: .5rem 0 }
   p { color: #bbc0ca }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 1rem }
-  strong { font-size: .8rem; font-weight: 500; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; width: 100%; text-align: left }
+  strong { display: flex; font-size: .8rem; font-weight: 500; width: 100% }
+  bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  bdi:first-child { color: #abb6bf }
+  bdi:last-child { flex: none; max-width: 100% }
   :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
   button:focus-visible { outline: 3px solid #93dbcc }

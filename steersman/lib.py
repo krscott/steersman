@@ -256,7 +256,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             paths = save_batch(directory, submission, resolved.workflow, output)
             entries = discover(directory, batch=paths[0].parent)
             results = [gallery_image(path, entries[path]) for path in paths]
-            images.extend(results)
+            images[:0] = results
             return results
         except HTTPException:
             raise

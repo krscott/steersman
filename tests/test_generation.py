@@ -717,6 +717,11 @@ def test_generator(
             POST,
             (HISTORY, 200, history("output")),
             view("output", png),
+            workflow,
+            info,
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", png),
             ("GET /comfy/userdata?dir=workflows&recurse=true", 503, b"private"),
         ]
     )
@@ -760,8 +765,10 @@ def test_generator(
             (item,) = response.json()
             assert (await app.get(item["original"])).content == png
             assert (await app.get(item["preview"])).status_code == 200
+            (newest,) = (await app.post(url, json=job)).json()
+            assert newest["name"] != item["name"]
             failure = await app.get("/api/workflows")
             assert failure.status_code == 502 and "private" not in failure.text
-            assert (await app.get("/api/project")).json()["images"] == [item]
+            assert (await app.get("/api/project")).json()["images"] == [newest, item]
 
     asyncio.run(check())
