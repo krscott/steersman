@@ -118,6 +118,8 @@
                 {replaying === item ? 'Replaying…' : 'Replay to restore original'}
               </button>
               {#if failure?.item === item}<p role="alert">{failure.message}</p>{/if}
+            {:else if item.changed === null}
+              <span role="status">Restored by batch position. File contents could not be verified.</span>
             {:else if item.changed}
               <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
             {/if}

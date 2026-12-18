@@ -11,7 +11,7 @@
     favorite: boolean
     replay: string | null
     verified_position: boolean
-    changed: boolean
+    changed: boolean | null
   }
 </script>
 

@@ -127,6 +127,9 @@ def _wait(submission: Submission, polls: int) -> Result:
 def _suffix(data: bytes) -> str:
     suffixes = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
     with Image.open(BytesIO(data), formats=list(suffixes)) as image:
+        # Match the viewer’s integrity check. Pillow needs a fresh decoder after verify.
+        image.verify()
+    with Image.open(BytesIO(data), formats=list(suffixes)) as image:
         image.load()
         assert image.format is not None
         return suffixes[image.format]
