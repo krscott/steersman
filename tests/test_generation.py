@@ -385,6 +385,7 @@ def test_default_export(
         "conflict",
         "case",
         "markers",
+        "seed-markers",
         "alias",
     ],
 )
@@ -408,6 +409,33 @@ def test_reject_export(
         del catalog["ImageScale"]["input_order"]
     if fault == "node":
         del catalog["EmptyImage"]
+    if fault == "seed-markers":
+        names = ["seed", "steps", "cfg"]
+        graph["nodes"].append(
+            dict(
+                id=10,
+                type="KSampler",
+                inputs=[dict(name=n, widget=dict(name=n)) for n in names],
+                widgets_values=[123, "fixed", 30, 7],
+                pos=[0, 0],
+                size=[120, 120],
+                order=0,
+                mode=0,
+                flags={},
+                properties={},
+            )
+        )
+        settings = dict(
+            seed=["INT", {"control_after_generate": True}],
+            strength=["INT"],
+            steps=["INT"],
+            cfg=["FLOAT", {"default": 8}],
+        )
+        catalog["KSampler"] = dict(
+            input=dict(required=settings),
+            input_order=dict(required=list(settings)),
+            output=[],
+        )
     if fault == "control":
         graph["nodes"].append(
             dict(

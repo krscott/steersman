@@ -131,12 +131,14 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
         saved = _engine.saved_widget_order(node, graph, kind)
         layout = graph.widget_order_for_node(kind, values, saved)
         markers = _engine.saved_widget_order(node)
-        complete = "widgets_values_form" in node or (
-            markers and len(markers) == len(values)
-        )
-        if (complete and markers != layout[: len(values)]) or (
-            saved and saved != [k for k in layout if k in saved]
-        ):
+        # Socket markers can be partial and omit seed controls. Every marker
+        # must still occur in order within the saved portion of the layout.
+        filled = layout[: len(values)]
+        if "widgets_values_form" in node:
+            conflict = markers != filled
+        else:
+            conflict = bool(markers) and markers != [k for k in filled if k in markers]
+        if conflict:
             raise _InvalidWorkflow(
                 "Conflicting saved widget order. Re-save in ComfyUI."
             )
