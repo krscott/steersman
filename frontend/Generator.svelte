@@ -20,7 +20,7 @@
   import { onMount } from 'svelte'
 
   type Field = { key: string, kind: 'text' | 'integer' | 'number' | 'boolean', value: string }
-  type Workflow = { path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
+  type Workflow = { matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
   let { busy = $bindable(), onPending, onSaved, replaying }: { busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
@@ -32,6 +32,12 @@
 
   let copied = $state('')
   let name = $state('')
+  let unmatched = $derived(!!copied && selected === workflow?.path)
+
+  function selectSaved(path: string) {
+    if (!paths.includes(path)) paths = [...paths, path].sort()
+    selected = path
+  }
   let heading: HTMLHeadingElement
   $effect(() => { busy = !!pending })
 
@@ -65,7 +71,8 @@
     try {
       if (path) {
         workflow = await request<Workflow>('/api/form?path=' + encodeURIComponent(path))
-        selected = path
+        if (workflow.matched) selectSaved(workflow.matched)
+        else selected = path
         copied = source
         name = ''
       } else {
@@ -99,7 +106,7 @@
       pending = 'Saving workflow…'
       try {
         const path = await post<string>(action, workflow, values)
-        if (!paths.includes(path)) paths = [...paths, path].sort()
+        selectSaved(path)
         saved = 'Saved ' + path + ' to ComfyUI'
       } catch {
         error ||= 'Check ComfyUI workflows before retrying the save.'
@@ -132,7 +139,7 @@
     <label>Workflow
       <select value={selected} onchange={event => load(event.currentTarget.value)}>
         <option value="" disabled>Choose a saved workflow</option>
-        {#if copied}<option value={selected} disabled>Copied from gallery</option>{/if}
+        {#if unmatched}<option value={selected} disabled>Copied from gallery</option>{/if}
         {#each paths as path}<option value={path}>{path}</option>{/each}
       </select>
     </label>
@@ -157,7 +164,7 @@
       <p>This workflow uses its saved settings.</p>
     {/each}
     <button class="run" disabled={replaying} onclick={() => run('generate')}>Generate</button>
-    {#if copied}
+    {#if unmatched}
       <label>New workflow name (without .json)
         <input type="text" maxlength="80" bind:value={name} />
       </label>

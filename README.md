@@ -39,7 +39,13 @@ and ComfyUI workflows alone. Copy checks that the current node definitions
 reproduce the recorded inputs. Steersman rejects edits to a copy if it cannot
 reopen the result with the same settings or detects changes to unrelated inputs.
 
-To reuse a copy, enter a new name and choose **Save to ComfyUI**. This sends the
+Copy selects the first saved workflow in path order with the same executable
+nodes, connections, fixed inputs and form mappings. Layout and editable defaults
+can differ. The companion still supplies the workflow and values for Generate.
+Refresh clears cached comparisons and picks up external changes.
+
+If no match is available, enter a new name and choose **Save to ComfyUI**.
+This selects the new workflow without resetting the form. It sends the
 editable workflow with current edits, form and extensions to the configured
 server, excluding Steersman’s output and result records. Review the workflow
 for sensitive content first. Steersman requests `overwrite=false`. Avoid

@@ -814,27 +814,66 @@ def test_generator(
             before = metadata.read_bytes()
             if annotated:
                 original.unlink()
+            listing = "GET /comfy/userdata?dir=workflows&recurse=true"
+            graph["nodes"][0]["pos"] = [500, 600]
+            candidate = json.dumps(graph).encode()
+            graph["nodes"][0]["widgets_values"][0] += 1
+            different = json.dumps(graph).encode()
+            remapped = json.loads(candidate)
+            remapped["extra"]["steersman"] = dict(
+                version=1,
+                fields=[dict(key="size", kind="integer", node_id=7, input="height")],
+            )
+            rewired = json.loads(candidate)
+            rewired["links"][1][1] = 2
+            rewired["nodes"][0]["outputs"][0]["links"].append(6)
+            rewired["nodes"][1]["outputs"][0]["links"] = []
+            prefix = "GET /comfy/userdata/workflows%2F"
             script.extend(
                 [
                     changed,
                     info,
+                    (
+                        listing,
+                        200,
+                        b'["z.json","example.json","bad.json","a.json","c.json","d.json"]',
+                    ),
+                    info,
+                    (prefix + "a.json", 200, different),
+                    (prefix + "bad.json", 503, b"offline"),
+                    (prefix + "c.json", 200, json.dumps(remapped).encode()),
+                    (prefix + "d.json", 200, json.dumps(rewired).encode()),
+                    (GET, 200, candidate),
+                    info,
+                    (prefix + "bad.json", 200, b"{}"),
                     info,
                     POST,
                     (HISTORY, 200, history("output")),
                     view("output", png),
                 ]
             )
-            stale = await app.get("/api/form", params={"path": item["source"]})
+            params = {"path": item["source"]}
+            stale = await app.get("/api/form", params=params)
             assert stale.status_code == 409
-            copied = (
-                await app.get("/api/form", params={"path": item["source"]})
-            ).json()
+            # A failed listing leaves the snapshot usable.
+            assert (await app.get("/api/form", params=params)).json()["matched"] is None
+            await app.get("/api/workflows")
+            copied = (await app.get("/api/form", params=params)).json()
+            assert copied["matched"] == "example.json"
+            # Valid comparisons are cached. A failed read is retried.
+            assert (await app.get("/api/form", params=params)).json() == copied
             assert {f["key"]: f["value"] for f in copied["fields"]} == job["values"]
             job.update(path=item["source"], revision=copied["revision"])
             (other,) = (await app.post(url, json=job)).json()
             assert other["batch"] != item["batch"]
             assert original.exists() != annotated
             assert metadata.read_bytes() == before
+
+            script.extend(
+                [(listing, 200, b'["example.json"]'), info, (GET, 200, different)]
+            )
+            await app.get("/api/workflows")
+            assert (await app.get("/api/form", params=params)).json()["matched"] is None
 
             assert (
                 await app.post("/api/save", json=dict(job, name="test"))
@@ -861,6 +900,10 @@ def test_generator(
             conflict = await app.post("/api/save", json=dict(job, name="test"))
             assert conflict.status_code == 409 and "private" not in conflict.text
             assert metadata.read_bytes() == before
+            script.extend([info, (prefix + "test.json", 200, workflow_posts[0])])
+            assert (await app.get("/api/form", params=params)).json()[
+                "matched"
+            ] == "test.json"
             metadata.write_bytes(before + b" ")
             assert (
                 await app.post("/api/save", json=dict(job, name="test"))

@@ -84,6 +84,7 @@ class WorkflowForm(BaseModel):
     fields: list[Field]
     batch_size: str | None = None
     batch_key: str | None = None
+    matched: str | None = None
 
 
 class Job(BaseModel):
@@ -94,6 +95,29 @@ class Job(BaseModel):
 
 class SaveJob(Job):
     name: str
+
+
+def _signature(graph: Document, output: Output) -> bytes:
+    form = read_form(graph)
+    mappings = sorted(
+        (field.key, field.kind, str(field.node_id), field.input)
+        for field in (form.fields if form else [])
+    )
+    editable = {(node, name) for _, _, node, name in mappings}
+    nodes = {
+        key: (
+            node.class_type,
+            {
+                name: value
+                for name, value in node.inputs.items()
+                if (key, name) not in editable
+            },
+        )
+        for key, node in output.prompt.items()
+    }
+    return hashlib.sha256(
+        json.dumps([mappings, nodes], sort_keys=True).encode()
+    ).digest()
 
 
 def _settings(
@@ -135,13 +159,13 @@ def _restore_named_widgets(
 
 
 def _prepare(
-    client: ComfyUI,
+    catalog: Document,
     path: str,
     graph: Document,
     recorded: Output | None,
     job: Job | None = None,
 ) -> tuple[WorkflowForm, Export, Output]:
-    export = partial(export_with_catalog, client.object_info())
+    export = partial(export_with_catalog, catalog)
     defaults, output = resolve(graph, export, {})
     if recorded:
         # A companion already contains the resolved graph. Reapplying unchanged
@@ -343,14 +367,46 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
         if path.suffix.lower() in IMAGE_SUFFIXES
     ]
 
+    # A refresh replaces the index. In-flight lookups can finish against
+    # their own index without repopulating the new one.
+    index: dict[str, tuple[bytes, bytes] | None] = {}
+
     @app.get("/api/workflows")
     def workflows() -> list[str]:
+        nonlocal index
+        index = {}
         try:
-            return client.workflows()
+            paths = client.workflows()
+            index = dict.fromkeys(paths)
+            return paths
         except (httpx.HTTPError, ValueError):
             raise HTTPException(
                 502, "Check the ComfyUI address and connection."
             ) from None
+
+    def match_saved(catalog: Document, version: bytes, signature: bytes) -> str | None:
+        candidates = index
+        export = partial(export_with_catalog, catalog)
+        for path in sorted(candidates):
+            cached = candidates[path]
+            if cached is None or cached[0] != version:
+                try:
+                    graph = client.workflow(path)
+                    _, output = resolve(graph, export, {})
+                    cached = version, _signature(graph, output)
+                except (
+                    httpx.HTTPError,
+                    httpx.InvalidURL,
+                    ValueError,
+                    OverflowError,
+                    RecursionError,
+                ):
+                    # Discovery is optional. Retry failed reads on the next copy.
+                    continue
+                candidates[path] = cached
+            if cached[1] == signature:
+                return path
+        return None
 
     def prepare(
         path: str, job: Job | None = None
@@ -363,10 +419,19 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             assert isinstance(extra, dict)
             recorded = Output.model_validate(extra.pop("steersman_output"))
             extra.pop("steersman_result", None)
-            return _prepare(client, path, graph, recorded, job)
+            catalog = client.object_info()
+            result = _prepare(catalog, path, graph, recorded, job)
+            if job is None:
+                workflow, _, output = result
+                version = hashlib.sha256(json.dumps(catalog).encode()).digest()
+                workflow.matched = match_saved(
+                    catalog, version, _signature(graph, output)
+                )
+            return result
         if not path.lower().endswith(".json"):
             raise HTTPException(409, "Source unavailable. Reload the gallery.")
-        return _prepare(client, path, client.workflow(path), None, job)
+        graph = client.workflow(path)
+        return _prepare(client.object_info(), path, graph, None, job)
 
     @app.get("/api/form")
     def form(path: str) -> WorkflowForm:
@@ -515,7 +580,9 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 raise HTTPException(409, "Copy an image to Generator first.")
             resolved, _ = edited(job)
             try:
-                return client.create_workflow(job.name, resolved.workflow)
+                path = client.create_workflow(job.name, resolved.workflow)
+                index[path] = None
+                return path
             except InvalidWorkflowName:
                 raise HTTPException(
                     422,
