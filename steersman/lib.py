@@ -96,7 +96,13 @@ class SaveJob(Job):
     name: str
 
 
-def _settings(output: Output, changes: dict[str, Document], fields: Document) -> str:
+def _settings(
+    output: Output,
+    changes: dict[str, Document],
+    fields: Document,
+    *,
+    edited: bool = False,
+) -> str:
     # A changed selector can add or remove its dotted child inputs.
     nodes: dict[str, tuple[str, Document]] = {}
     for key, node in output.prompt.items():
@@ -104,8 +110,8 @@ def _settings(output: Output, changes: dict[str, Document], fields: Document) ->
         inputs = {
             name: value
             for name, value in node.inputs.items()
-            if name not in names
-            and not any(name.startswith(parent + ".") for parent in names)
+            if (name in names or any(name.startswith(parent + ".") for parent in names))
+            == edited
         }
         nodes[key] = (node.class_type, inputs)
     return json.dumps([nodes, fields], sort_keys=True)
@@ -205,12 +211,16 @@ def _prepare(
                 for f in annotation.fields
                 if str(f.node_id) in changes
             }
-            edited, _ = resolve(graph, export, overrides)
+            edited, validated = resolve(graph, export, overrides)
             _restore_named_widgets(graph, edited.workflow, changes)
             # Verify the actual reusable graph, including the saved widget order.
             reopened, checked = resolve(edited.workflow, export, {})
+            # Unchanged inputs must match the record. Selector children must
+            # match the validated edit, even when absent from the form.
             if _settings(checked, changes, checked.resolved_inputs) != _settings(
                 recorded, changes, settings
+            ) or _settings(checked, changes, {}, edited=True) != _settings(
+                validated, changes, {}, edited=True
             ):
                 raise HTTPException(
                     422,

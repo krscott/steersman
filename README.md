@@ -37,7 +37,7 @@ ComfyUI’s node definitions, even when the original or saved workflow is gone.
 Copy submits nothing. **Generate** creates a new batch and leaves the source
 and ComfyUI workflows alone. Copy checks that the current node definitions
 reproduce the recorded inputs. Steersman rejects edits to a copy if it cannot
-reopen the result with the same settings or detects lost named inputs.
+reopen the result with the same settings or detects changes to unrelated inputs.
 
 To reuse a copy, enter a new name and choose **Save to ComfyUI**. This sends the
 editable workflow with current edits, form and extensions to the configured

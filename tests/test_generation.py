@@ -512,7 +512,7 @@ def test_dynamic_export(
 ) -> None:
     client, script = server
     fields = [dict(key="seed", kind="integer", node_id=1, input="sampling_mode.seed")]
-    graph = dict(
+    graph: dict[str, Any] = dict(
         version=0.4,
         last_node_id=1,
         last_link_id=0,
@@ -539,7 +539,7 @@ def test_dynamic_export(
         prompt=["STRING"],
         sampling_mode=["COMFY_DYNAMICCOMBO_V3", dict(options=options)],
     )
-    info = dict(
+    info: dict[str, Any] = dict(
         TextGenerate=dict(
             input=dict(required=inputs),
             input_order=dict(required=list(inputs)),
@@ -619,6 +619,41 @@ def test_dynamic_export(
             assert result.status_code == 200, result.text
 
     asyncio.run(check())
+
+    # In a named widget map the old selector's hidden children must not
+    # override the new defaults when preserving unrelated extension keys.
+    fields.pop(0)
+    graph["nodes"][0]["widgets_values"] = {
+        "prompt": "hello",
+        "sampling_mode": "on",
+        "sampling_mode.temperature": 0.3,
+        "sampling_mode.seed": 123,
+        "preview": {"keep": True},
+    }
+    _, output = resolve(graph, partial(export_with_catalog, info), {})
+    graph["extra"]["steersman_output"] = output.model_dump()
+    (tmp_path / "named.json").write_text(json.dumps(graph))
+    script.extend([(INFO, 200, json.dumps(info).encode())] * 2)
+
+    async def check_named() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            images = (await app.get("/api/project")).json()["images"]
+            source = next(
+                item["source"] for item in images if item["name"] == "named.png"
+            )
+            form = (await app.get("/api/form", params={"path": source})).json()
+            assert form["fields"][0]["value"] == "on"
+            result = await app.post(
+                "/api/generate",
+                headers={"Origin": origin, "X-Steersman": "generate"},
+                json=dict(**form, values={"mode": "other"}),
+            )
+            assert result.status_code == 422 and "other saved inputs" in result.text
+
+    asyncio.run(check_named())
 
 
 def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
