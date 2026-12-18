@@ -9,16 +9,34 @@ nix build
 
 Run `steersman [directory]` with no argument to use the current directory.
 Open the printed `http://127.0.0.1:…` URL in your browser. The server chooses
-a free port and runs until you press Ctrl+C. It is intended for one user on
+a free port. Ctrl+C waits for active requests, including generation, to finish. It is intended for one user on
 a trusted machine. Other local users can reach the server.
 
-Steersman scans the project at startup. Restart to pick up changes. The gallery
+Steersman scans the project at startup. Restart to pick up external changes. The gallery
 shows tracked PNG, JPEG, GIF and WebP images and their generation details
-without contacting ComfyUI. Open a tile with Enter, use Left and Right to
+even when ComfyUI is offline. Open a tile with Enter, use Left and Right to
 browse and Escape to close. If an original is missing, the viewer uses the
 last saved preview when available. See [Project discovery](#project-discovery)
 for preview storage and trust assumptions. Anyone with server access can read
 the listed images, previews and metadata.
+
+## Generator
+
+Generator lists workflows from `http://127.0.0.1:8188`. For a trusted
+remote server, run `steersman --comfy-url https://example.org/comfy [directory]`.
+Anyone with local server access can run workflows and write results to the
+project. Use only trusted servers and workflows.
+
+Choose a saved workflow. [Form](#workflow-forms) fields start with saved
+values. Without a form, Generate runs the saved settings. Refresh reloads
+the list and discards edits. Edits apply to the run only.
+
+Generate runs one batch at a time. You can browse the gallery while waiting.
+Pending tiles at the front of the gallery estimate the batch from a single
+`batch_size` input, including edits. Unknown sizes and counts above 32 use
+one tile. Completed images replace the tiles. Closing the page does not cancel a
+submission. If the connection drops or saving fails, check ComfyUI history
+and reload the page for saved results before submitting again. Restart to discover partial batches.
 
 ## ComfyUI client
 

@@ -61,7 +61,7 @@ def _record(graph: Document, output: Output) -> bytes:
     return data
 
 
-def _resolve(
+def resolve(
     workflow: Document, export: Exporter, overrides: Document
 ) -> tuple[Export, Output]:
     form = read_form(workflow)
@@ -143,8 +143,20 @@ def generate(
         raise NotADirectoryError(project)
     if export is None:
         export = partial(export_workflow, client)
-    resolved, output = _resolve(client.workflow(workflow), export, overrides or {})
-    submission = client.submit(resolved.prompt)
+    resolved, output = resolve(client.workflow(workflow), export, overrides or {})
+    return save_batch(
+        project, client.submit(resolved.prompt), resolved.workflow, output, polls=polls
+    )
+
+
+def save_batch(
+    project: Path,
+    submission: Submission,
+    workflow: Document,
+    output: Output,
+    *,
+    polls: int = 600,
+) -> list[Path]:
     if submission.node_errors:
         raise RuntimeError(
             f"ComfyUI accepted prompt {submission.prompt_id} with node errors. "
@@ -169,7 +181,7 @@ def generate(
         output.original_suffix = _suffix(data)
         output.batch_index = index
         original = directory / f"{index}{output.original_suffix}"
-        record = _record(resolved.workflow, output)
+        record = _record(workflow, output)
         if index == 0:
             directory.mkdir()
         with ExitStack() as rollback:

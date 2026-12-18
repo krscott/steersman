@@ -183,9 +183,12 @@ class ComfyUI:
         return Submission(self._http, accepted.prompt_id, accepted.node_errors)
 
 
+DEFAULT_URL = "http://127.0.0.1:8188"
+
+
 @contextmanager
 def connect(
-    url: str = "http://127.0.0.1:8188",
+    url: str = DEFAULT_URL,
     *,
     user: str | None = None,
     timeout: float = 30,
