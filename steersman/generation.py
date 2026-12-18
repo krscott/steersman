@@ -61,7 +61,7 @@ def _record(graph: Document, output: Output) -> bytes:
     return data
 
 
-def _resolve(
+def resolve(
     workflow: Document, export: Exporter, overrides: Document
 ) -> tuple[Export, Output]:
     form = read_form(workflow)
@@ -137,13 +137,24 @@ def generate(
     polls: int = 600,
 ) -> list[Path]:
     """Submit once. A timeout does not cancel the job or imply it failed."""
+    if export is None:
+        export = partial(export_workflow, client)
+    resolved, output = resolve(client.workflow(workflow), export, overrides or {})
+    return run_batch(project, client, resolved, output, polls=polls)
+
+
+def run_batch(
+    project: Path,
+    client: ComfyUI,
+    resolved: Export,
+    output: Output,
+    *,
+    polls: int = 600,
+) -> list[Path]:
     if polls < 1:
         raise ValueError("At least one history poll is required")
     if not stat.S_ISDIR(project.lstat().st_mode):
         raise NotADirectoryError(project)
-    if export is None:
-        export = partial(export_workflow, client)
-    resolved, output = _resolve(client.workflow(workflow), export, overrides or {})
     submission = client.submit(resolved.prompt)
     if submission.node_errors:
         raise RuntimeError(

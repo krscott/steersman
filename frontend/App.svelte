@@ -1,4 +1,5 @@
 <script lang="ts">
+  import Generator from './Generator.svelte'
   import Picture from './Picture.svelte'
 
   type Item = {
@@ -19,7 +20,9 @@
     return response.json()
   }
 
-  const project = load()
+  let project = $state(load())
+  let generator = $state(false)
+  let visited = $state(false)
   let viewer = $state<HTMLDialogElement>()
   let index = $state(0)
   let open = $state(false)
@@ -48,6 +51,14 @@
 
 <svelte:window onkeydown={navigate} />
 <header>Steersman</header>
+<nav aria-label="Views">
+  <button aria-pressed={!generator} onclick={() => generator = false}>Gallery</button>
+  <button aria-pressed={generator} onclick={() => { visited = true; generator = true }}>Generator</button>
+</nav>
+<div hidden={!generator}>
+  {#if visited}<Generator refreshGallery={() => project = load()} />{/if}
+</div>
+<div hidden={generator}>
 {#await project}
   <p>Opening project…</p>
 {:then {name, images}}
@@ -96,6 +107,7 @@
 {:catch}
   <p role="alert">Couldn’t load the project. Check that Steersman is running and reload.</p>
 {/await}
+</div>
 
 <style>
   :global(body) {
@@ -110,7 +122,8 @@
   h1, h2, p { margin: .5rem 0 }
   p { color: #bbc0ca }
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 14rem), 1fr)); gap: 1rem; margin-top: 2rem }
-  button { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
+  button[aria-pressed=true] { color: #93dbcc; box-shadow: inset 0 -2px }
+  :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
   button:focus-visible { outline: 3px solid #93dbcc }
   button[aria-disabled=true] { color: #929aa5; cursor: default }
@@ -118,8 +131,9 @@
   span { color: #ffcf89; font-size: .9rem }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
   dialog::backdrop { background: #000c }
-  nav { display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
-  nav button:last-child { margin-left: auto }
+  nav { display: flex; gap: .5rem; margin: 1rem 0 }
+  dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
+  dialog nav button:last-child { margin-left: auto }
   .detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 26%); height: 80dvh }
   section { padding: 0 1rem; overflow: auto }
   h2 { font-size: 1.15rem }
@@ -127,7 +141,7 @@
   code { white-space: pre-wrap }
   @media (max-width: 48rem) {
     .detail { grid-template-columns: 100%; grid-template-rows: 48dvh auto; height: auto }
-    nav { font-size: .85rem; gap: .25rem; padding: .4rem }
+    dialog nav { font-size: .85rem; gap: .25rem; padding: .4rem }
     nav button { padding: .7rem .4rem }
   }
 </style>

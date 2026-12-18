@@ -108,12 +108,13 @@ def _preview(
         return existing
 
 
-def discover(root: Path) -> dict[Path, Entry]:
+def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
     """Index by expected original path, even when the original is missing."""
-    if not stat.S_ISDIR(root.lstat().st_mode):
-        raise NotADirectoryError(root)
+    start = batch or root
+    if not stat.S_ISDIR(start.lstat().st_mode):
+        raise NotADirectoryError(start)
     index: dict[Path, Entry] = {}
-    for directory, dirs, files in root.walk(
+    for directory, dirs, files in start.walk(
         on_error=lambda error: _LOG.warning("%s", error)
     ):
         if directory == root and _CACHE in dirs:
