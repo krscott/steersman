@@ -60,6 +60,24 @@ one tile. Completed images replace the tiles. Closing the page does not cancel a
 submission. If the connection drops or saving fails, check ComfyUI history
 and reload the page for saved results before submitting again. Restart to discover partial batches.
 
+### Source images
+
+Expose a LoadImage node with a form field such as
+`{"key":"photo","kind":"media","node_id":2,"input":"image"}`.
+Choose a PNG, JPEG, GIF or WebP for each such field. **Generate** sends the
+whole file (including metadata) to ComfyUI under a SHA-256 based name.
+Uploads may remain on the server even if generation fails. Browsers hide
+local paths, so Steersman keeps one copy per distinct image in the batch.
+**Copy to Generator** requires a fresh selection and warns before uploading
+if the bytes differ from the companion. Save to ComfyUI uses the recorded
+remote name and is disabled while a local image is selected.
+
+Python callers can pass `sources={"photo": Path("input.png")}` to
+`generate` to reference a file in place. Each companion records the path
+relative to its directory (absolute across drives) and SHA-256 by field key
+in `extra.steersman_output.sources`. These paths are descriptive only.
+Replay still needs the recorded files on ComfyUI.
+
 ## Replay
 
 Open a missing image and choose **Replay to restore original**. Only replay
@@ -222,7 +240,7 @@ For example, add this property to the existing `extra` object in the
 ```
 
 Version 1 requires a nonempty ordered list. Each field has a unique,
-nonblank key, a kind (`text`, `integer`, `number` or `boolean`) and a unique
+nonblank key, a kind (`text`, `integer`, `number`, `media` or `boolean`) and a unique
 pair of node ID and nonblank input name. All four properties are required.
 Unknown properties inside the annotation are errors. Integer and string IDs
 such as `7` and `"7"` identify the same node. Each target must match exactly

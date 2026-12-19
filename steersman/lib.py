@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import math
@@ -30,9 +31,11 @@ from steersman.form import read_form
 from steersman.generation import (
     Export,
     ReplayMismatch,
+    Source,
     replay_image,
     resolve,
     save_batch,
+    upload,
 )
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
 
@@ -85,12 +88,17 @@ class WorkflowForm(BaseModel):
     batch_size: str | None = None
     batch_key: str | None = None
     matched: str | None = None
+    source_hashes: dict[str, str] = {}
 
 
 class Job(BaseModel):
     path: str
     revision: str
     values: dict[str, str]
+
+
+class GenerateJob(Job):
+    uploads: dict[str, str] = {}
 
 
 class SaveJob(Job):
@@ -187,6 +195,8 @@ def _prepare(
         for f in (annotation.fields if annotation else [])
     ]
     workflow = WorkflowForm(path=path, revision=revision, fields=fields)
+    if recorded:
+        workflow.source_hashes = {k: s.sha256 for k, s in recorded.sources.items()}
     # Only a single batch input gives an unambiguous placeholder estimate.
     batches = [
         (node_id, node.inputs["batch_size"])
@@ -259,7 +269,7 @@ def _format(value: JsonValue) -> str:
 
 
 def _parse(field: Field, value: str) -> JsonValue:
-    if field.kind == "text":
+    if field.kind in ("text", "media"):
         return value
     try:
         if field.kind == "boolean":
@@ -607,11 +617,43 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 ) from None
 
     @app.post("/api/generate")
-    def generate(request: Request, job: Job) -> list[GalleryImage]:
+    def generate(request: Request, job: GenerateJob) -> list[GalleryImage]:
         with reserve(request, "generate"):
+            try:
+                selected = {
+                    key: Source.image(base64.b64decode(data, validate=True))
+                    for key, data in job.uploads.items()
+                }
+            except (ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+                raise HTTPException(
+                    422,
+                    "Choose a valid PNG, JPEG, GIF or WebP image. Nothing submitted.",
+                ) from None
+            job.values.update({k: s.name for k, s in selected.items()})
             resolved, output = edited(job)
+            form = read_form(resolved.workflow)
+            media: set[str] = (
+                {f.key for f in form.fields if f.kind == "media"} if form else set()
+            )
+            if selected.keys() != media:
+                raise HTTPException(
+                    422, "Choose a local image for each media field. Nothing submitted."
+                )
+            try:
+                upload(client, output, selected)
+            except (ValueError, httpx.HTTPError):
+                raise HTTPException(
+                    502,
+                    "Couldn’t confirm source upload. Check ComfyUI input files. Nothing queued.",
+                ) from None
             with submit(resolved.prompt, replay=False) as submission:
-                paths = save_batch(directory, submission, resolved.workflow, output)
+                paths = save_batch(
+                    directory,
+                    submission,
+                    resolved.workflow,
+                    output,
+                    copies={s.name: s.data for s in selected.values()},
+                )
                 entries = discover(directory, batch=paths[0].parent)
                 results = [gallery_image(path, entries[path]) for path in paths]
                 images[:0] = results

@@ -2,6 +2,7 @@
 
 import logging
 import sys
+from copy import deepcopy
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import version
@@ -215,6 +216,32 @@ def export_with_catalog(
 ) -> Export:
     try:
         info = _engine.migrate_default_input(raw)
+        # LoadImage lists only files currently on the server. A recorded file
+        # may be gone, and new files are uploaded only after validating edits.
+        media = (
+            {str(f.node_id): f for f in form.fields if f.kind == "media"}
+            if form
+            else {}
+        )
+        if media:
+            info = deepcopy(info)
+            for node in cast(Any, workflow)["nodes"]:
+                field = media.get(str(node["id"]))
+                if not field:
+                    continue
+                if node["type"] != "LoadImage" or field.input != "image":
+                    raise _InvalidWorkflow("Media fields require LoadImage.image")
+                widgets = node["widgets_values"]
+                saved = (
+                    node["widgets_values"]["image"]
+                    if isinstance(widgets, dict)
+                    else widgets[0]
+                )
+                spec = info["LoadImage"]["input"]["required"]["image"]
+                options = spec[1]["options"] if spec[0] == "COMBO" else spec[0]
+                for value in (saved, overrides.get(field.key)):
+                    if isinstance(value, str) and value not in options:
+                        options.append(value)
         graph = _engine.Graph.from_object_info(info)
         _check_layout(graph, info, workflow)
         for definition in (

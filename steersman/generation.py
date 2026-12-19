@@ -2,11 +2,13 @@
 
 import hashlib
 import json
+import os
 import stat
 import time
 from collections.abc import Callable
 from contextlib import ExitStack
 from copy import deepcopy
+from dataclasses import dataclass
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -16,7 +18,13 @@ from PIL import Image
 from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, MediaFile, Result, Submission
-from steersman.companion import Output, ResultIdentity, companion_path, parse_companion
+from steersman.companion import (
+    Output,
+    ResultIdentity,
+    SourceMedia,
+    companion_path,
+    parse_companion,
+)
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
 from steersman.form import Form, FormField, read_form
@@ -30,6 +38,7 @@ def _check(field: FormField, value: JsonValue) -> None:
         "number": (int, float),
         "boolean": (bool,),
         "text": (str,),
+        "media": (str,),
     }
     if type(value) not in allowed[field.kind]:
         raise ValueError(f"Expected a {field.kind} value for field {field.key!r}")
@@ -135,6 +144,28 @@ def _suffix(data: bytes) -> str:
         return suffixes[image.format]
 
 
+@dataclass(frozen=True)
+class Source:
+    data: bytes
+    record: SourceMedia
+    name: str
+
+    @classmethod
+    def image(cls, data: bytes) -> "Source":
+        digest = hashlib.sha256(data).hexdigest()
+        name = f"steersman-{digest}{_suffix(data)}"
+        return cls(data, SourceMedia(path=name, sha256=digest), name)
+
+
+def upload(client: ComfyUI, output: Output, sources: dict[str, Source]) -> None:
+    for key, source in sources.items():
+        if output.resolved_inputs.get(key) != source.name:
+            raise ValueError("Source does not match resolved input")
+    for key, source in sources.items():
+        client.upload_image(source.name, source.data)
+        output.sources[key] = source.record
+
+
 def generate(
     project: Path,
     client: ComfyUI,
@@ -143,6 +174,7 @@ def generate(
     overrides: Document | None = None,
     *,
     polls: int = 600,
+    sources: dict[str, Path] | None = None,
 ) -> list[Path]:
     """Submit once. A timeout does not cancel the job or imply it failed."""
     if polls < 1:
@@ -151,7 +183,25 @@ def generate(
         raise NotADirectoryError(project)
     if export is None:
         export = partial(export_workflow, client)
-    resolved, output = resolve(client.workflow(workflow), export, overrides or {})
+    graph = client.workflow(workflow)
+    form = read_form(graph)
+    media: set[str] = (
+        {f.key for f in form.fields if f.kind == "media"} if form else set()
+    )
+    if set(sources or {}) != media or media.intersection(overrides or {}):
+        raise ValueError("Choose a source file for each media field")
+    paths = {k: p.resolve(strict=True) for k, p in (sources or {}).items()}
+    selected = {k: Source.image(p.read_bytes()) for k, p in paths.items()}
+    values: Document = dict(overrides or {})
+    values.update({key: source.name for key, source in selected.items()})
+    resolved, output = resolve(graph, export, values)
+    for key, path in paths.items():
+        try:
+            relative = os.path.relpath(path, project.resolve() / output.batch_id)
+        except ValueError:  # Different drives
+            relative = str(path)
+        selected[key].record.path = relative
+    upload(client, output, selected)
     return save_batch(
         project, client.submit(resolved.prompt), resolved.workflow, output, polls=polls
     )
@@ -163,6 +213,7 @@ def save_batch(
     workflow: Document,
     output: Output,
     *,
+    copies: dict[str, bytes] | None = None,
     polls: int = 600,
 ) -> list[Path]:
     files = _files(submission, polls)
@@ -178,10 +229,16 @@ def save_batch(
             node=file.node_id, index=position, sha256=hashlib.sha256(data).hexdigest()
         )
         record = _record(workflow, output, identity)
-        if index == 0:
-            directory.mkdir()
         with ExitStack() as rollback:
-            for path, content in ((original, data), (companion_path(original), record)):
+            writes = {original: data, companion_path(original): record}
+            if index == 0:
+                directory.mkdir()
+                rollback.callback(directory.rmdir)
+                writes = {
+                    directory / name: content
+                    for name, content in (copies or {}).items()
+                } | writes
+            for path, content in writes.items():
                 with path.open("xb") as stream:
                     rollback.callback(path.unlink)
                     stream.write(content)
