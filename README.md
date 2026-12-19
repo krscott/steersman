@@ -64,7 +64,9 @@ and reload the page for saved results before submitting again. Restart to discov
 
 Expose a LoadImage node with a form field such as
 `{"key":"photo","kind":"media","node_id":2,"input":"image"}`.
-Choose a PNG, JPEG, GIF or WebP for each such field. **Generate** sends the
+Save explicit filenames for all unlinked LoadImage inputs in ComfyUI.
+Uploads can change the first available filename. Choose a PNG, JPEG, GIF
+or WebP for each media field. **Generate** sends the
 whole file (including metadata) to ComfyUI under a SHA-256 based name.
 Uploads may remain on the server even if generation fails. Browsers hide
 local paths, so Steersman keeps one copy per distinct image in the batch.

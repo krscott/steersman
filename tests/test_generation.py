@@ -1160,15 +1160,19 @@ def test_media_export(catalog: dict[str, Any], spec: list[Any]) -> None:
     assert output.resolved_inputs == {"photo": "new.png"}
 
 
-def test_no_invented_image_default(catalog: dict[str, Any]) -> None:
+@pytest.mark.parametrize("options", [[], ["z.png"]])
+@pytest.mark.parametrize("widgets", [[], {"upload": "image"}])
+def test_no_invented_image_default(
+    catalog: dict[str, Any], options: list[str], widgets: object
+) -> None:
     graph = media_workflow(catalog)
-    catalog["LoadImage"]["input"]["required"]["image"][0] = []
+    catalog["LoadImage"]["input"]["required"]["image"][0] = options
     graph["nodes"].extend(
         [
             dict(
                 graph["nodes"][0],
                 id=10,
-                widgets_values=[],
+                widgets_values=widgets,
                 outputs=[dict(name="IMAGE", type="IMAGE", links=[7])],
             ),
             dict(
@@ -1179,7 +1183,7 @@ def test_no_invented_image_default(catalog: dict[str, Any]) -> None:
         ]
     )
     graph["links"].append([7, 10, 0, 11, 0, "IMAGE"])
-    with pytest.raises(ValueError):
+    with pytest.raises(ValueError, match="every LoadImage"):
         resolve(graph, partial(export_with_catalog, catalog), {"photo": "new.png"})
 
 

@@ -105,7 +105,9 @@ def _conversion_graph(workflow: dict[str, Any]) -> dict[str, Any]:
     return {**workflow, "links": links}
 
 
-def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) -> None:
+def _check_layout(
+    graph: Any, info: dict[str, Any], workflow: dict[str, Any], *, uploading: bool
+) -> None:
     seen: set[str] = set()
     for node in workflow["nodes"]:
         key = str(node["id"])
@@ -117,12 +119,26 @@ def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) ->
         if alias != kind and alias in info:
             raise _InvalidWorkflow("Conflicting node classes. Re-save in ComfyUI.")
         values = node.get("widgets_values")
+        if node.get("mode") in (2, 4) or kind not in info:
+            continue
+        # Uploading can reorder the server's image list. An implicit first
+        # option would reopen as a different input in the saved workflow.
         if (
-            node.get("mode") in (2, 4)
-            or kind not in info
-            or not isinstance(values, list)
-            or not values
+            uploading
+            and kind == "LoadImage"
+            and not any(
+                socket.get("name") == "image" and socket.get("link") is not None
+                for socket in node.get("inputs", [])
+            )
         ):
+            match values:
+                case [str(name), *_] | {"image": str(name)} if name.strip():
+                    pass
+                case _:
+                    raise _InvalidWorkflow(
+                        "Choose an image for every LoadImage node in ComfyUI."
+                    )
+        if not isinstance(values, list) or not values:
             continue
         values = node["widgets_values"]  # Retain the dynamic JSON element type.
         schema = info[kind]
@@ -243,11 +259,11 @@ def export_with_catalog(
                         if isinstance(value, str) and value not in options:
                             cast(list[str], options).append(value)
         graph = _engine.Graph.from_object_info(info)
-        _check_layout(graph, info, workflow)
+        _check_layout(graph, info, workflow, uploading=bool(media))
         for definition in (
             cast(Any, workflow).get("definitions", {}).get("subgraphs", [])
         ):
-            _check_layout(graph, info, definition)
+            _check_layout(graph, info, definition, uploading=bool(media))
         schema = graph.get_template_schema("", workflow)
         if schema.get("warnings"):
             raise _InvalidWorkflow("Unreadable saved widget order. Re-save in ComfyUI.")
