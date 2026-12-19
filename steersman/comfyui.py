@@ -166,7 +166,8 @@ class ComfyUI:
         if not re.fullmatch(MODEL_FOLDER, folder):
             raise ValueError("Expected a ComfyUI model folder")
         response = self._http.get(f"models/{folder}").raise_for_status()
-        return _paths.validate_json(response.content)
+        # Keep escaped surrogates until individual filenames can be validated.
+        return _paths.validate_python(response.json(), strict=True)
 
     def workflows(self) -> list[str]:
         response = self._http.get(

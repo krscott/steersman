@@ -186,7 +186,7 @@ def test_model_discovery(server: tuple[ComfyUI, list[Exchange]]) -> None:
         (
             "GET /comfy/models/loras",
             200,
-            json.dumps(["../private", *names, "/absolute"]).encode(),
+            json.dumps(["bad\udc80", "../private", *names, "/absolute"]).encode(),
         )
     )
     assert [entry.name for entry in discover(client, "loras")] == names

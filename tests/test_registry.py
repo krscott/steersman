@@ -117,3 +117,9 @@ def test_revalidate_name(registry: Path) -> None:
     with pytest.raises(ValueError):
         register(invalid, sha256="a" * 64)
     assert not registry.exists()
+
+
+def test_invalid_name_before_io(tmp_path: Path) -> None:
+    invalid = NAME.model_copy(update={"name": "bad\udc80"})
+    with pytest.raises(ValueError):
+        identify(invalid, tmp_path / "absent")

@@ -43,6 +43,7 @@ class ModelName(_Record):
     @field_validator("name")
     @classmethod
     def relative(cls, name: str) -> str:
+        name.encode("utf-8")
         parts = name.replace("\\", "/").split("/")
         if (
             re.match(r"^[A-Za-z]:[/\\]", name)
@@ -121,6 +122,7 @@ def register(name: ModelName, *, sha256: Digest, source: Source | None = None) -
 
 def identify(name: ModelName, file: Path) -> Model:
     """Hash one selected file on demand, reusing unchanged file revisions."""
+    name = ModelName.model_validate(name)
     info = file.stat()
     before = _revision(info)
     path = _path()
