@@ -18,7 +18,15 @@ even when ComfyUI is offline. Open a tile with Enter, use Left and Right to
 browse and Escape to close. If an original is missing, the viewer uses the
 last saved preview when available. See [Project discovery](#project-discovery)
 for preview storage and trust assumptions. Anyone with server access can read
-the listed images, previews and metadata.
+the listed images, previews and metadata and edit tags and favorites.
+
+Search matches part of a filename, batch, seed, model, tag or resolved input
+regardless of case. Combine it with an exact tag and **Favorites**. The viewer
+browses the results as they were when opened. Toggle **Favorite**, enter a
+tag and press Enter, or click a tag to remove it. Each edit saves immediately
+to that image’s companion, even without an original or a ComfyUI connection.
+Avoid concurrent external edits or directory changes while saving. If another
+tab saved first, reload. Restart to rescan after external edits.
 
 ## Generator
 

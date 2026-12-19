@@ -236,3 +236,66 @@ def test_gallery(
 
     with connect() as comfy:
         asyncio.run(check())
+
+
+def test_gallery_metadata(
+    tmp_path: Path, original: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    path = original.with_suffix(".json")
+    graph = json.loads(path.read_bytes())
+    graph["extra"]["extension"] = {
+        "favorite": False,
+        "tags": ["untouched"],
+        "id": 2**63 + 1,
+    }
+    path.write_text(json.dumps(graph))
+    path.chmod(0o640)
+    origin = "http://127.0.0.1"
+
+    async def check() -> None:
+        with connect(origin) as client:
+            transport = httpx.ASGITransport(app=create_app(tmp_path, client))
+            async with httpx.AsyncClient(transport=transport, base_url=origin) as app:
+                (item,) = (await app.get("/api/project")).json()["images"]
+                url = "/api/metadata/" + item["source"]
+                edit = dict(
+                    revision=item["revision"], tags=["night, sky"], favorite=True
+                )
+                assert (await app.post(url, json=edit)).status_code == 403
+                app.headers.update({"Origin": origin, "X-Steersman": "metadata"})
+                assert (
+                    await app.post("/api/metadata/unknown", json=edit)
+                ).status_code == 409
+                invalid_edits: list[dict[str, object]] = [
+                    dict(tags=[" "]),
+                    dict(favorite=1),
+                    dict(seed=4),
+                ]
+                for invalid in invalid_edits:
+                    assert (await app.post(url, json=edit | invalid)).status_code == 422
+                result = (await app.post(url, json=edit)).json()
+                assert result["favorite"] and result["tags"] == edit["tags"]
+                assert (await app.get("/api/project")).json()["images"] == [result]
+                assert (await app.post(url, json=edit)).status_code == 409
+                graph["extra"]["steersman_output"].update(
+                    tags=edit["tags"], favorite=True
+                )
+                assert json.loads(path.read_bytes()) == graph
+                assert path.stat().st_mode & 0o777 == 0o640
+                assert not original.exists()
+                assert discover(tmp_path)[
+                    original
+                ].companion.extra.steersman_output.favorite
+                edit.update(revision=result["revision"], favorite=False)
+                outside = tmp_path / "other.json"
+                path.rename(outside)
+                path.symlink_to(outside)
+                assert (await app.post(url, json=edit)).status_code == 409
+                assert path.is_symlink()
+                path.unlink()
+                path.write_text("{}")
+                assert (await app.post(url, json=edit)).status_code == 409
+                assert path.read_text() == "{}"
+
+    asyncio.run(check())

@@ -6,8 +6,10 @@ import secrets
 import stat
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
+from decimal import Decimal
 from functools import partial
 from pathlib import Path
+from tempfile import NamedTemporaryFile
 from threading import Lock
 
 import httpx
@@ -15,7 +17,7 @@ from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.middleware.trustedhost import TrustedHostMiddleware
 from fastapi.staticfiles import StaticFiles
 from PIL import Image
-from pydantic import BaseModel, JsonValue
+from pydantic import BaseModel, ConfigDict, JsonValue
 
 from steersman.comfyui import (
     ComfyUI,
@@ -24,7 +26,7 @@ from steersman.comfyui import (
     InvalidWorkflowName,
     Submission,
 )
-from steersman.companion import Output, companion_path, parse_companion
+from steersman.companion import Output, Text, companion_path, parse_companion
 from steersman.exporter import export_with_catalog
 from steersman.form import read_form
 from steersman.generation import (
@@ -39,7 +41,14 @@ from steersman.project import IMAGE_SUFFIXES, Entry, discover
 STATIC = Path(__file__).with_name("static")
 
 
-class GalleryImage(BaseModel):
+class Metadata(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid")
+    revision: str
+    tags: list[Text]
+    favorite: bool
+
+
+class GalleryImage(Metadata):
     name: str
     original: str | None
     preview: str | None
@@ -47,8 +56,6 @@ class GalleryImage(BaseModel):
     seed: str | None
     inputs: str
     models: list[str]
-    tags: list[str]
-    favorite: bool
     source: str
     replay: str | None = None
     verified_position: bool = False
@@ -298,6 +305,56 @@ def _read_companion(directory: Path, path: Path, digest: bytes) -> bytes:
         ) from None
 
 
+def _exact_float(token: str) -> float:
+    value = float(token)
+    if Decimal(str(value)) != Decimal(token):
+        raise ValueError("Cannot round workflow numbers")
+    return value
+
+
+def _unique_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON keys")
+    return obj
+
+
+def _update_metadata(directory: Path, path: Path, edit: Metadata) -> str:
+    digest = bytes.fromhex(edit.revision)
+    data = _read_companion(directory, path, digest)
+    target = companion_path(path)
+    try:
+        # Keep extensions and omitted optional fields exactly as supplied.
+        graph = json.loads(
+            data, object_pairs_hook=_unique_object, parse_float=_exact_float
+        )
+        output = graph["extra"]["steersman_output"]
+        output.update(tags=edit.tags, favorite=edit.favorite)
+        updated = json.dumps(graph, indent=2, allow_nan=False).encode()
+        parse_companion(updated)
+    except (ValueError, RecursionError, OverflowError):
+        raise HTTPException(
+            409, "Cannot safely rewrite this companion. Check its JSON."
+        ) from None
+
+    try:
+        if not os.access(target, os.W_OK):
+            raise PermissionError
+        with ExitStack() as cleanup:
+            with NamedTemporaryFile(dir=target.parent, delete=False) as stream:
+                temp = Path(stream.name)
+                cleanup.callback(temp.unlink, missing_ok=True)
+                stream.write(updated)
+            temp.chmod(target.stat().st_mode & 0o777)
+            _read_companion(directory, path, digest)
+            temp.replace(target)
+    except OSError:
+        raise HTTPException(
+            409, "Cannot save companion. Check permissions and disk space."
+        ) from None
+    return hashlib.sha256(updated).hexdigest()
+
+
 def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
     data = _read_companion(directory, path, digest)
     try:
@@ -320,8 +377,8 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
-    sources: dict[str, tuple[Path, bytes]] = {}
-    missing: dict[str, tuple[Path, bytes, GalleryImage]] = {}
+    sources: dict[str, tuple[Path, GalleryImage]] = {}
+    missing: dict[str, str] = {}
 
     def register(path: Path | None) -> str | None:
         if path is None:
@@ -339,9 +396,9 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     def gallery_image(path: Path, entry: Entry) -> GalleryImage:
         output = entry.companion.extra.steersman_output
         source = secrets.token_hex(16)
-        sources[source] = path, entry.companion_digest
         item = GalleryImage(
             source=source,
+            revision=entry.companion_digest.hex(),
             name=_label(path.relative_to(directory)),
             original=register(path) if entry.present else None,
             preview=register(entry.preview),
@@ -355,10 +412,11 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             favorite=output.favorite,
             verified_position=entry.companion.extra.steersman_result is not None,
         )
+        sources[source] = path, item
         if not entry.present:
             token = secrets.token_hex(16)
             item.replay = f"/api/replay/{token}"
-            missing[token] = path, entry.companion_digest, item
+            missing[token] = source
         return item
 
     images = [
@@ -421,7 +479,8 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     ) -> tuple[WorkflowForm, Export, Output]:
         # Gallery tokens cannot collide with saved workflow paths ending in .json.
         if path in sources:
-            data = _read_companion(directory, *sources[path])
+            original, item = sources[path]
+            data = _read_companion(directory, original, bytes.fromhex(item.revision))
             graph: Document = json.loads(data)
             extra = graph["extra"]
             assert isinstance(extra, dict)
@@ -524,12 +583,29 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 f"{status} Couldn’t confirm all results. Check the queue, history and project before submitting again.",
             ) from None
 
+    @app.post("/api/metadata/{source}")
+    def metadata(request: Request, source: str, edit: Metadata) -> GalleryImage:
+        with reserve(request, "metadata"):
+            if source not in sources:
+                raise HTTPException(409, "Image unavailable. Reload the gallery.")
+            path, item = sources[source]
+            if item.revision != edit.revision:
+                raise HTTPException(409, "Metadata changed. Reload the gallery.")
+            revision = _update_metadata(directory, path, edit)
+            updated = item.model_copy(
+                update=dict(tags=edit.tags, favorite=edit.favorite, revision=revision)
+            )
+            images[images.index(item)] = updated
+            sources[source] = path, updated
+            return updated
+
     @app.post("/api/replay/{token}")
     def replay(request: Request, token: str) -> GalleryImage:
         with reserve(request, "replay"):
             if token not in missing:
                 raise HTTPException(409, "Replay unavailable. Reload the gallery.")
-            path, digest, item = missing[token]
+            path, item = sources[missing[token]]
+            digest = bytes.fromhex(item.revision)
             record = parse_companion(_check_target(directory, path, digest))
             prompt = record.extra.steersman_output.model_dump()["prompt"]
             with submit(prompt, replay=True) as submission:
@@ -565,6 +641,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 )
                 restored.replay = None
                 images[images.index(item)] = restored
+                sources[item.source] = path, restored
                 del missing[token]
                 return restored
 

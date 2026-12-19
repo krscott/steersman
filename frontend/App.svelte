@@ -17,7 +17,50 @@
   let pending = $state(0)
   let viewer = $state<HTMLDialogElement>()
   let index = $state(0)
-  let open = $state(false)
+  let browsing = $state<GalleryImage[]>([])
+  let search = $state('')
+  let favorites = $state(false)
+  let tag = $state('')
+  let searchBox = $state<HTMLInputElement>()
+  const tags = $derived([...new Set(images.flatMap(item => item.tags))].sort())
+  const query = $derived(search.trim().toLowerCase())
+  const visible = $derived(images.filter(item =>
+    (!favorites || item.favorite) && (!tag || item.tags.includes(tag)) &&
+    (!query || [item.name, item.batch, item.seed, ...item.models, ...item.tags, item.inputs]
+      .some(value => value?.toLowerCase().includes(query)))))
+
+  let draft = $state('')
+  let saving = $state(false)
+  let saveError = $state<{item: GalleryImage, message: string}>()
+
+  async function save(item: GalleryImage, favorite: boolean, tags: string[]) {
+    if (saving || replaying || pending) return
+    saving = true
+    saveError = undefined
+    try {
+      const response = await fetch('/api/metadata/' + item.source, {
+        method: 'POST', redirect: 'error',
+        headers: {'X-Steersman': 'metadata', 'Content-Type': 'application/json'},
+        body: JSON.stringify({revision: item.revision, favorite, tags})
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        saveError = {item, message: typeof result.detail === 'string' ? result.detail : 'Check your tags and try again.'}
+        return
+      }
+      if (tags.length > item.tags.length && browsing[index] === item) draft = ''
+      Object.assign(item, result)
+    } catch {
+      saveError = {item, message: 'Couldn’t confirm save. Reload the gallery to check.'}
+    } finally {
+      saving = false
+    }
+  }
+
+  function closeViewer() {
+    browsing = []
+    if (document.activeElement === document.body) searchBox?.focus()
+  }
 
   let replaying = $state<GalleryImage>()
   let failure = $state<{item: GalleryImage, message: string}>()
@@ -55,24 +98,24 @@
   }
 
   function prepend(items: GalleryImage[]) {
-    if (open) index += items.length
     images = [...items, ...images]
   }
 
   function select(next: number) {
-    if (next < 0 || next >= images.length) return
+    if (next < 0 || next >= browsing.length) return
+    draft = ''
     index = next
     viewer?.scrollTo(0, 0)
   }
 
   function show(i: number) {
-    open = true
+    browsing = visible
     viewer?.showModal()
     select(i)
   }
 
   function navigate(event: KeyboardEvent) {
-    if (!viewer?.open) return
+    if (!viewer?.open || event.target instanceof HTMLInputElement || event.isComposing) return
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     if (event.key === 'ArrowLeft') select(index - 1)
     if (event.key === 'ArrowRight') select(index + 1)
@@ -86,14 +129,29 @@
 {:then name}
 <div class="studio">
   <aside>
-    <Generator bind:this={generator} bind:busy replaying={!!replaying} onPending={count => pending = count} onSaved={prepend} />
+    <Generator bind:this={generator} bind:busy replaying={!!replaying || saving} onPending={count => pending = count} onSaved={prepend} />
   </aside>
   <div class="gallery">
     <div class="heading">
       <h1>{name}</h1>
-      <p>{images.length} {images.length === 1 ? 'image' : 'images'}</p>
+      <p aria-live="polite">{visible.length} of {images.length} {images.length === 1 ? 'image' : 'images'}</p>
+    </div>
+    <div class="filters">
+      <input type="search" aria-label="Search gallery" placeholder="Search gallery" bind:this={searchBox} bind:value={search} />
+      <select aria-label="Filter by tag" bind:value={tag}>
+        <option value="">All tags</option>
+        {#if tag && !tags.includes(tag)}<option value={tag}>{tag}</option>{/if}
+        {#each tags as label}<option value={label}>{label}</option>{/each}
+      </select>
+      <button aria-pressed={favorites} onclick={() => favorites = !favorites}>★ Favorites</button>
+      <button disabled={!search && !tag && !favorites} onclick={() => {
+        search = tag = ''
+        favorites = false
+        searchBox?.focus()
+      }}>Clear</button>
     </div>
   {#if images.length || pending}
+    {#if !visible.length && !pending}<p>No matching images. Clear filters to see all images.</p>{/if}
     <div class="grid">
       {#each Array(pending) as _, i}
         <div class="tile placeholder" aria-hidden="true">
@@ -101,12 +159,13 @@
           {pending === 1 ? 'Generating…' : `Image ${i + 1} of ${pending}`}
         </div>
       {/each}
-      {#each images as item, i (item)}
+      {#each visible as item, i (item)}
         {@const split = item.name.lastIndexOf('/') + 1}
         {@const status = tileStatus(item)}
         <button class="tile" onclick={() => show(i)}>
           <Picture {...item} />
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
+          {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
           {#if status}
             <span class="badge">
               <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -118,20 +177,20 @@
         </button>
       {/each}
     </div>
-    <dialog onclose={(event) => open = event.currentTarget.open} bind:this={viewer} aria-label="Image viewer">
+    <dialog onclose={() => { if (!viewer?.open) closeViewer() }} bind:this={viewer} aria-label="Image viewer">
       <nav>
         <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
-        <small aria-live="polite">{index + 1} / {images.length}</small>
-        <button aria-disabled={index === images.length - 1} onclick={() => select(index + 1)}>Next →</button>
+        <small aria-live="polite">{index + 1} / {browsing.length}</small>
+        <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <button onclick={() => viewer?.close()}>Close</button>
       </nav>
-      {#if open}{#key images[index]}
-        {@const item = images[index]}
+      {#if browsing.length}{#key browsing[index]}
+        {@const item = browsing[index]}
         <div class="detail">
           <Picture {...item} full />
           <section>
             <h2>{item.name}</h2>
-            <button disabled={busy || !!replaying} onclick={() => {
+            <button disabled={busy || !!replaying || saving} onclick={() => {
               viewer?.close()
               generator?.copyFrom(item)
             }}>Copy to Generator</button>
@@ -139,7 +198,7 @@
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
               <p>Replay runs the saved prompt for the whole batch and restores only this image. Results may differ. Only replay trusted companions.</p>
               {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
-              <button class="replay" disabled={busy || !!replaying} onclick={() => replay(item)}>
+              <button class="replay" disabled={busy || !!replaying || saving} onclick={() => replay(item)}>
                 {replaying === item ? 'Replaying…' : 'Replay to restore original'}
               </button>
               {#if failure?.item === item}<p role="alert">{failure.message}</p>{/if}
@@ -148,12 +207,27 @@
             {:else if item.changed}
               <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
             {/if}
+            <div class="organize">
+              <button aria-pressed={item.favorite} disabled={saving || !!pending || !!replaying}
+                onclick={() => save(item, !item.favorite, item.tags)}>★ Favorite</button>
+              <form onsubmit={event => {
+                event.preventDefault()
+                const label = draft.trim()
+                if (label && !item.tags.includes(label)) save(item, item.favorite, [...item.tags, label])
+              }}>
+                <input aria-label="New tag" placeholder="New tag" bind:value={draft} readonly={saving} />
+                <button disabled={saving || !!pending || !!replaying || !draft.trim() || item.tags.includes(draft.trim())}>Add</button>
+              </form>
+              {#each item.tags as label, i}
+                <button class="chip" aria-label={'Remove tag ' + label} disabled={saving || !!pending || !!replaying}
+                  onclick={() => save(item, item.favorite, item.tags.filter((_, j) => i !== j))}>{label} ×</button>
+              {/each}
+              {#if saveError?.item === item}<p role="alert">{saveError.message}</p>{/if}
+            </div>
             <dl>
               <dt>Batch</dt><dd>{item.batch}</dd>
               {#if item.seed !== null}<dt>Seed</dt><dd>{item.seed}</dd>{/if}
               <dt>Models</dt><dd>{item.models.join(', ') || 'None'}</dd>
-              <dt>Tags</dt><dd>{item.tags.join(', ') || 'None'}</dd>
-              <dt>Favorite</dt><dd>{item.favorite ? 'Yes' : 'No'}</dd>
               <dt>Resolved inputs</dt><dd><code>{item.inputs}</code></dd>
             </dl>
           </section>
@@ -171,6 +245,7 @@
 {/await}
 
 <style>
+  :global(html) { scrollbar-gutter: stable }
   :global(body) {
     color-scheme: dark;
     background: #141619;
@@ -187,6 +262,17 @@
   .heading { display: flex; gap: 1rem; justify-content: space-between; align-items: center; margin-bottom: 1.25rem }
   .heading p { flex: none; font-size: .85rem; margin: 0 }
   .heading h1 { font-size: 1.1rem; margin: 0 }
+  .filters, form { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem }
+  input, select { min-width: 0; box-sizing: border-box; font: inherit; color: inherit; background: #141619; border: 1px solid #48515c; border-radius: .5rem; padding: .6rem }
+  input { flex: 1 1 9rem }
+  select { flex: 1 1 7rem; max-width: 12rem }
+  .organize { margin-top: 1rem; padding-block: 1rem; border-block: 1px solid #32383f }
+  form { margin: .65rem 0 }
+  form input { flex-basis: 5rem }
+  .chip { font-size: .85rem; padding: .4rem .65rem; margin: .15rem; max-width: 100%; color: #93dbcc }
+  .star { position: absolute; left: 1rem; top: 1rem; background: #101214; padding: .2rem .4rem; font-size: 1rem; border-radius: .35rem }
+  button[aria-pressed=true] { color: #ffcf89; box-shadow: inset 0 0 0 1px currentColor }
+  .filters button:disabled, form button:disabled { cursor: default }
   .placeholder { padding: .65rem; border-radius: .5rem; background: #1e2529; color: #b3c8c5; font-size: .8rem }
   .loading { width: 100%; aspect-ratio: 1; display: grid; place-items: center; border-radius: .35rem; background: #182023 }
   .spinner { width: 2rem; height: 2rem; border: 3px solid #39494a; border-top-color: #93dbcc; border-radius: 50%; animation: spin 1s linear infinite }
