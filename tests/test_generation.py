@@ -1139,14 +1139,48 @@ def media_workflow(catalog: dict[str, Any]) -> dict[str, Any]:
     return graph
 
 
-@pytest.mark.parametrize("options", [["NEW.PNG"], "COMBO"])
-def test_media_export(catalog: dict[str, Any], options: str | list[str]) -> None:
+@pytest.mark.parametrize(
+    "spec",
+    [
+        [["NEW.PNG"], {"image_upload": True}],
+        [[], {"image_upload": True}],
+        ["COMBO", {"image_upload": True}],
+        ["COMBO", {"image_upload": True, "options": None}],
+        ["COMBO"],
+    ],
+)
+def test_media_export(catalog: dict[str, Any], spec: list[Any]) -> None:
     graph = media_workflow(catalog)
-    catalog["LoadImage"]["input"]["required"]["image"][0] = options
+    catalog["LoadImage"]["input"]["required"]["image"] = spec
+    if len(spec) == 1:
+        graph["nodes"][0]["widgets_values"] = ["gone.png"]
     _, output = resolve(
         graph, partial(export_with_catalog, catalog), {"photo": "new.png"}
     )
     assert output.resolved_inputs == {"photo": "new.png"}
+
+
+def test_no_invented_image_default(catalog: dict[str, Any]) -> None:
+    graph = media_workflow(catalog)
+    catalog["LoadImage"]["input"]["required"]["image"][0] = []
+    graph["nodes"].extend(
+        [
+            dict(
+                graph["nodes"][0],
+                id=10,
+                widgets_values=[],
+                outputs=[dict(name="IMAGE", type="IMAGE", links=[7])],
+            ),
+            dict(
+                graph["nodes"][2],
+                id=11,
+                inputs=[dict(name="images", type="IMAGE", link=7)],
+            ),
+        ]
+    )
+    graph["links"].append([7, 10, 0, 11, 0, "IMAGE"])
+    with pytest.raises(ValueError):
+        resolve(graph, partial(export_with_catalog, catalog), {"photo": "new.png"})
 
 
 def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:

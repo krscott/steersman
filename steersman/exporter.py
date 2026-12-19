@@ -216,14 +216,13 @@ def export_with_catalog(
 ) -> Export:
     try:
         info = _engine.migrate_default_input(raw)
-        # LoadImage lists only files currently on the server. A recorded file
-        # may be gone, and new files are uploaded only after validating edits.
         media = {str(f.node_id): f for f in media_fields(form)}
         named_images: dict[int, Document] = {}
         if media:
             info = {**info, "LoadImage": deepcopy(info["LoadImage"])}
-            spec = info["LoadImage"]["input"]["required"]["image"]
-            options = spec[1].get("options", []) if spec[0] == "COMBO" else spec[0]
+            # Legacy lists normalize case. Never add a first option because
+            # it would become the default for other LoadImage nodes.
+            options = info["LoadImage"]["input"]["required"]["image"][0]
             for index, node in enumerate(cast(Any, workflow)["nodes"]):
                 field = media.get(str(node["id"]))
                 if not field:
@@ -239,9 +238,10 @@ def export_with_catalog(
                         }
                 else:
                     saved = widgets[0]
-                for value in (saved, overrides.get(field.key)):
-                    if isinstance(value, str) and value not in options:
-                        options.append(value)
+                if isinstance(options, list) and options:
+                    for value in (saved, overrides.get(field.key)):
+                        if isinstance(value, str) and value not in options:
+                            cast(list[str], options).append(value)
         graph = _engine.Graph.from_object_info(info)
         _check_layout(graph, info, workflow)
         for definition in (
