@@ -17,7 +17,13 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, JsonValue
 
-from steersman.comfyui import ComfyUI, Document, ExecutionError, Submission
+from steersman.comfyui import (
+    ComfyUI,
+    Document,
+    ExecutionError,
+    InvalidWorkflowName,
+    Submission,
+)
 from steersman.companion import Output, companion_path, parse_companion
 from steersman.exporter import export_with_catalog
 from steersman.form import read_form
@@ -43,6 +49,7 @@ class GalleryImage(BaseModel):
     models: list[str]
     tags: list[str]
     favorite: bool
+    source: str
     replay: str | None = None
     verified_position: bool = False
     changed: bool | None = False
@@ -77,6 +84,7 @@ class WorkflowForm(BaseModel):
     fields: list[Field]
     batch_size: str | None = None
     batch_key: str | None = None
+    matched: str | None = None
 
 
 class Job(BaseModel):
@@ -85,12 +93,90 @@ class Job(BaseModel):
     values: dict[str, str]
 
 
+class SaveJob(Job):
+    name: str
+
+
+def _signature(graph: Document, output: Output) -> bytes:
+    form = read_form(graph)
+    mappings = sorted(
+        (field.key, field.kind, str(field.node_id), field.input)
+        for field in (form.fields if form else [])
+    )
+    editable = {(node, name) for _, _, node, name in mappings}
+    nodes = {
+        key: (
+            node.class_type,
+            {
+                name: value
+                for name, value in node.inputs.items()
+                if (key, name) not in editable
+            },
+        )
+        for key, node in output.prompt.items()
+    }
+    return hashlib.sha256(
+        json.dumps([mappings, nodes], sort_keys=True).encode()
+    ).digest()
+
+
+def _settings(
+    output: Output,
+    changes: dict[str, Document],
+    fields: Document,
+    *,
+    edited: bool = False,
+) -> str:
+    # A changed selector can add or remove its dotted child inputs.
+    nodes: dict[str, tuple[str, Document]] = {}
+    for key, node in output.prompt.items():
+        names = changes.get(key, {})
+        inputs = {
+            name: value
+            for name, value in node.inputs.items()
+            if (name in names or any(name.startswith(parent + ".") for parent in names))
+            == edited
+        }
+        nodes[key] = (node.class_type, inputs)
+    return json.dumps([nodes, fields], sort_keys=True)
+
+
+def _restore_named_widgets(
+    graph: Document, edited: Document, changes: dict[str, Document]
+) -> None:
+    # apply_slots validates edits but can turn dictionaries into positional
+    # lists, dropping extension keys that never appear in the API prompt.
+    original, updated = graph["nodes"], edited["nodes"]
+    assert isinstance(original, list) and isinstance(updated, list)
+    for node, target in zip(original, updated, strict=True):
+        assert isinstance(node, dict) and isinstance(target, dict)
+        widgets = node.get("widgets_values")
+        if not isinstance(widgets, dict):
+            continue
+        if node["id"] != target["id"]:
+            raise ValueError
+        target["widgets_values"] = widgets | changes.get(str(node["id"]), {})
+
+
 def _prepare(
-    client: ComfyUI, path: str, job: Job | None = None
+    catalog: Document,
+    path: str,
+    graph: Document,
+    recorded: Output | None,
+    job: Job | None = None,
 ) -> tuple[WorkflowForm, Export, Output]:
-    graph = client.workflow(path)
-    export = partial(export_with_catalog, client.object_info())
+    export = partial(export_with_catalog, catalog)
     defaults, output = resolve(graph, export, {})
+    if recorded:
+        # A companion already contains the resolved graph. Reapplying unchanged
+        # fields can rewrite named widgets or materialize unsaved defaults.
+        if _settings(output, {}, output.resolved_inputs) != _settings(
+            recorded, {}, recorded.resolved_inputs
+        ):
+            raise HTTPException(
+                409,
+                "The workflow no longer matches the recorded settings. Check the companion and installed node versions.",
+            )
     # Widget positions depend on the connected server's node definitions.
     revision = hashlib.sha256(
         json.dumps([path, graph, defaults.prompt]).encode()
@@ -118,7 +204,12 @@ def _prepare(
     if job is not None:
         if job.revision != revision:
             raise HTTPException(
-                409, "Workflow changed. Refresh and check its settings."
+                409,
+                (
+                    "Workflow changed. Copy the image again."
+                    if recorded
+                    else "Workflow changed. Refresh and check its settings."
+                ),
             )
         if set(job.values) != {f.key for f in fields}:
             raise ValueError
@@ -127,11 +218,39 @@ def _prepare(
             for f in fields
             if f.value != job.values[f.key]
         }
-        if values:
-            # A selector edit can reset dependent widgets. Apply and verify the
-            # entire displayed form, including fields the user left untouched.
-            edited, output = resolve(graph, export, output.resolved_inputs | values)
-            return workflow, edited, output
+        if values and annotation:
+            settings = output.resolved_inputs | values
+            if not recorded:
+                edited, output = resolve(graph, export, settings)
+                return workflow, edited, output
+            changes: dict[str, Document] = {}
+            for field in annotation.fields:
+                if field.key in values:
+                    changes.setdefault(str(field.node_id), {})[field.input] = values[
+                        field.key
+                    ]
+            # Reapply dependent fields on edited nodes without rewriting others.
+            overrides = {
+                f.key: settings[f.key]
+                for f in annotation.fields
+                if str(f.node_id) in changes
+            }
+            edited, validated = resolve(graph, export, overrides)
+            _restore_named_widgets(graph, edited.workflow, changes)
+            # Verify the actual reusable graph, including the saved widget order.
+            reopened, checked = resolve(edited.workflow, export, {})
+            # Unchanged inputs must match the record. Selector children must
+            # match the validated edit, even when absent from the form.
+            if _settings(checked, changes, checked.resolved_inputs) != _settings(
+                recorded, changes, settings
+            ) or _settings(checked, changes, {}, edited=True) != _settings(
+                validated, changes, {}, edited=True
+            ):
+                raise HTTPException(
+                    422,
+                    "This edit changes other saved inputs. Check the workflow in ComfyUI.",
+                )
+            return workflow, reopened, checked
     return workflow, defaults, output
 
 
@@ -157,7 +276,7 @@ def _parse(field: Field, value: str) -> JsonValue:
     raise HTTPException(422, f"Check {field.key} ({field.kind}). Nothing submitted.")
 
 
-def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
+def _read_companion(directory: Path, path: Path, digest: bytes) -> bytes:
     try:
         parent = directory
         for part in path.parent.relative_to(directory).parts:
@@ -172,7 +291,17 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
         data = metadata.read_bytes()
         if hashlib.sha256(data).digest() != digest:
             raise ValueError
-        if not os.access(parent, os.W_OK | os.X_OK):
+        return data
+    except (OSError, ValueError):
+        raise HTTPException(
+            409, "Companion changed or unavailable. Restart to rescan."
+        ) from None
+
+
+def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
+    data = _read_companion(directory, path, digest)
+    try:
+        if not os.access(path.parent, os.W_OK | os.X_OK):
             raise ValueError
         try:
             path.lstat()
@@ -182,7 +311,7 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
         pass
     raise HTTPException(
         409,
-        "Check for a changed companion, existing original or inaccessible directory. Restart to rescan.",
+        "Check for an existing original or inaccessible directory. Restart to rescan.",
     )
 
 
@@ -191,6 +320,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
+    sources: dict[str, tuple[Path, bytes]] = {}
     missing: dict[str, tuple[Path, bytes, GalleryImage]] = {}
 
     def register(path: Path | None) -> str | None:
@@ -208,7 +338,10 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
 
     def gallery_image(path: Path, entry: Entry) -> GalleryImage:
         output = entry.companion.extra.steersman_output
+        source = secrets.token_hex(16)
+        sources[source] = path, entry.companion_digest
         item = GalleryImage(
+            source=source,
             name=_label(path.relative_to(directory)),
             original=register(path) if entry.present else None,
             preview=register(entry.preview),
@@ -234,25 +367,90 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
         if path.suffix.lower() in IMAGE_SUFFIXES
     ]
 
+    # A refresh replaces the index. In-flight lookups can finish against
+    # their own index without repopulating the new one.
+    index: dict[str, tuple[bytes, bytes] | None] = {}
+
     @app.get("/api/workflows")
     def workflows() -> list[str]:
+        nonlocal index
+        fresh: dict[str, tuple[bytes, bytes] | None] = {}
+        index = fresh
         try:
-            return client.workflows()
+            for path in client.workflows():
+                fresh.setdefault(path, None)
+            return sorted(fresh)
         except (httpx.HTTPError, ValueError):
             raise HTTPException(
                 502, "Check the ComfyUI address and connection."
             ) from None
 
+    def match_saved(catalog: Document, version: bytes, signature: bytes) -> str | None:
+        candidates = index
+        export = partial(export_with_catalog, catalog)
+        for path in sorted(candidates):
+            cached = candidates[path]
+            if cached is None or cached[0] != version:
+                try:
+                    graph = client.workflow(path)
+                    _, output = resolve(graph, export, {})
+                    cached = version, _signature(graph, output)
+                except httpx.HTTPStatusError as error:
+                    if error.response.status_code in (408, 502, 504):
+                        return None
+                    continue
+                except httpx.TransportError:
+                    # Avoid waiting out the same outage for every saved file.
+                    return None
+                except (
+                    httpx.HTTPError,
+                    httpx.InvalidURL,
+                    ValueError,
+                    OverflowError,
+                    RecursionError,
+                ):
+                    # Discovery is optional. Retry failed reads on the next copy.
+                    continue
+                candidates[path] = cached
+            if cached[1] == signature:
+                return path
+        return None
+
+    def prepare(
+        path: str, job: Job | None = None
+    ) -> tuple[WorkflowForm, Export, Output]:
+        # Gallery tokens cannot collide with saved workflow paths ending in .json.
+        if path in sources:
+            data = _read_companion(directory, *sources[path])
+            graph: Document = json.loads(data)
+            extra = graph["extra"]
+            assert isinstance(extra, dict)
+            recorded = Output.model_validate(extra.pop("steersman_output"))
+            extra.pop("steersman_result", None)
+            catalog = client.object_info()
+            result = _prepare(catalog, path, graph, recorded, job)
+            if job is None:
+                workflow, _, output = result
+                version = hashlib.sha256(json.dumps(catalog).encode()).digest()
+                workflow.matched = match_saved(
+                    catalog, version, _signature(graph, output)
+                )
+            return result
+        if not path.lower().endswith(".json"):
+            raise HTTPException(409, "Source unavailable. Reload the gallery.")
+        graph = client.workflow(path)
+        return _prepare(client.object_info(), path, graph, None, job)
+
     @app.get("/api/form")
     def form(path: str) -> WorkflowForm:
         try:
-            workflow, _, _ = _prepare(client, path)
+            workflow, _, _ = prepare(path)
             return workflow
         except httpx.HTTPError:
             raise HTTPException(
                 502, "Check the connection and refresh workflows."
             ) from None
-        except ValueError:
+        except (ValueError, OverflowError):
             raise HTTPException(
                 422, "Check the saved workflow, form and installed nodes in ComfyUI."
             ) from None
@@ -266,14 +464,16 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             or request.headers.get("x-steersman") != action
         ):
             raise HTTPException(403)
-        if (
+        if action != "save" and (
             not directory.is_dir()
             or directory.is_symlink()
             or not os.access(directory, os.W_OK | os.X_OK)
         ):
             raise HTTPException(403, "Project is not writable. Nothing submitted.")
         if not busy.acquire(blocking=False):
-            raise HTTPException(409, "A generation is already running.")
+            raise HTTPException(
+                409, "Another operation is running. Try again when it finishes."
+            )
         try:
             yield
         finally:
@@ -368,20 +568,48 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 del missing[token]
                 return restored
 
+    def edited(job: Job) -> tuple[Export, Output]:
+        try:
+            _, resolved, output = prepare(job.path, job)
+            return resolved, output
+        except (ValueError, OverflowError):
+            raise HTTPException(
+                422, "Check the form values and saved workflow. Nothing submitted."
+            ) from None
+        except httpx.HTTPError:
+            raise HTTPException(
+                502, "Check the ComfyUI connection. Nothing submitted."
+            ) from None
+
+    @app.post("/api/save")
+    def save(request: Request, job: SaveJob) -> str:
+        with reserve(request, "save"):
+            if job.path not in sources:
+                raise HTTPException(409, "Copy an image to Generator first.")
+            resolved, _ = edited(job)
+            try:
+                path = client.create_workflow(job.name, resolved.workflow)
+                index[path] = None
+                return path
+            except InvalidWorkflowName:
+                raise HTTPException(
+                    422,
+                    "Use 1–80 letters (A–Z), digits, hyphens, underscores or internal spaces. Avoid reserved names.",
+                ) from None
+            except FileExistsError:
+                raise HTTPException(
+                    409, "Workflow already exists. Choose another name."
+                ) from None
+            except (ValueError, httpx.HTTPError):
+                raise HTTPException(
+                    502,
+                    "Couldn’t confirm save. Check the name and ComfyUI workflows before retrying.",
+                ) from None
+
     @app.post("/api/generate")
     def generate(request: Request, job: Job) -> list[GalleryImage]:
         with reserve(request, "generate"):
-            try:
-                _, resolved, output = _prepare(client, job.path, job)
-            except (ValueError, OverflowError):
-                raise HTTPException(
-                    422,
-                    "Check the form values and saved workflow. Nothing submitted.",
-                ) from None
-            except httpx.HTTPError:
-                raise HTTPException(
-                    502, "Check the ComfyUI connection. Nothing submitted."
-                ) from None
+            resolved, output = edited(job)
             with submit(resolved.prompt, replay=False) as submission:
                 paths = save_batch(directory, submission, resolved.workflow, output)
                 entries = discover(directory, batch=paths[0].parent)

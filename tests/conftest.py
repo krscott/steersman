@@ -11,13 +11,22 @@ type Exchange = tuple[str, int, bytes]
 
 
 @pytest.fixture
-def server(expected_prompt: Document) -> Iterator[tuple[ComfyUI, list[Exchange]]]:
+def workflow_posts() -> list[bytes]:
+    return []
+
+
+@pytest.fixture
+def server(
+    expected_prompt: Document, workflow_posts: list[bytes]
+) -> Iterator[tuple[ComfyUI, list[Exchange]]]:
     script: list[Exchange] = []
     requests: list[tuple[str, str | None, bytes]] = []
 
     class Handler(BaseHTTPRequestHandler):
         def respond(self) -> None:
             body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+            if self.command == "POST" and self.path.startswith("/comfy/userdata/"):
+                workflow_posts.append(body)
             requests.append(
                 (f"{self.command} {self.path}", self.headers.get("Comfy-User"), body)
             )
@@ -45,5 +54,9 @@ def server(expected_prompt: Document) -> Iterator[tuple[ComfyUI, list[Exchange]]
     for (request, user, body), (expected, _, _) in zip(requests, script):
         assert request == expected
         assert user == "artist"
-        if request.startswith("POST"):
+        if request.startswith("POST /comfy/userdata/"):
+            graph = json.loads(body)
+            assert "steersman_output" not in graph["extra"]
+            assert "steersman_result" not in graph["extra"]
+        elif request.startswith("POST"):
             assert json.loads(body) == {"prompt": expected_prompt}
