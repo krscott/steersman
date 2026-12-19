@@ -1142,6 +1142,8 @@ def media_workflow(catalog: dict[str, Any]) -> dict[str, Any]:
 @pytest.mark.parametrize(
     "spec",
     [
+        [["gone.png"]],
+        [["gone.png"], {}],
         [["NEW.PNG"], {"image_upload": True}],
         [[], {"image_upload": True}],
         ["COMBO", {"image_upload": True}],
@@ -1152,7 +1154,7 @@ def media_workflow(catalog: dict[str, Any]) -> dict[str, Any]:
 def test_media_export(catalog: dict[str, Any], spec: list[Any]) -> None:
     graph = media_workflow(catalog)
     catalog["LoadImage"]["input"]["required"]["image"] = spec
-    if len(spec) == 1:
+    if len(spec) == 1 or not spec[1].get("image_upload"):
         graph["nodes"][0]["widgets_values"] = ["gone.png"]
     _, output = resolve(
         graph, partial(export_with_catalog, catalog), {"photo": "new.png"}
@@ -1220,8 +1222,17 @@ def test_no_invented_image_default(
         resolve(graph, export, {"photo": "new.png"})
 
 
-def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
+def test_source_images(
+    tmp_path: Path, catalog: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
     graph = media_workflow(catalog)
+    graph["extra"]["steersman"]["fields"].append(
+        dict(key="width", kind="integer", node_id=7, input="width")
+    )
+    graph["nodes"][1]["widgets_values"] = dict(
+        upscale_method="area", width=160, height=120, crop="center", extension="keep"
+    )
     graph["nodes"][0]["widgets_values"] = {
         "image": "gone.png",
         "upload": "image",
@@ -1278,7 +1289,7 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
             job = dict(
                 path=form["path"],
                 revision=form["revision"],
-                values={"photo": str(tmp_path / "private.png")},
+                values={"photo": str(tmp_path / "private.png"), "width": "160"},
             )
             assert (await app.post("/api/generate", json=job)).status_code == 422
             mpo = BytesIO()
@@ -1304,7 +1315,7 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
                 headers={"X-Steersman": "save"},
                 json={
                     **copied,
-                    "values": {"photo": "private/path.png"},
+                    "values": {"photo": "private/path.png", "width": "160"},
                     "name": "Copy",
                 },
             )
@@ -1332,7 +1343,14 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
             output = parse_companion(
                 path.with_suffix(".json").read_bytes()
             ).extra.steersman_output
-            assert output.resolved_inputs == {"photo": name}
+            assert output.resolved_inputs == {"photo": name, "width": 160}
+            assert output.prompt["7"].inputs["extension"] == "keep"
+            assert (
+                json.loads(path.with_suffix(".json").read_bytes())["nodes"][1][
+                    "widgets_values"
+                ]
+                == graph["nodes"][1]["widgets_values"]
+            )
             assert output.sources["photo"].sha256 == digest
             assert not Path(output.sources["photo"].path).is_absolute()
             assert (path.parent / output.sources["photo"].path).resolve() == source

@@ -234,9 +234,6 @@ def _prepare(
             raise HTTPException(422, "Save keeps the recorded ComfyUI image names.")
         if values and annotation:
             settings = output.resolved_inputs | values
-            if not recorded:
-                edited, output = resolve(graph, export, settings)
-                return workflow, edited, output
             changes: dict[str, Document] = {}
             for field in annotation.fields:
                 if field.key in values:
@@ -250,6 +247,8 @@ def _prepare(
                 if str(f.node_id) in changes
             }
             edited, validated = resolve(graph, export, overrides)
+            if not recorded:
+                return workflow, edited, validated
             _restore_named_widgets(graph, edited.workflow, changes)
             # Verify the actual reusable graph, including the saved widget order.
             reopened, checked = resolve(edited.workflow, export, {})

@@ -229,7 +229,7 @@ def export_with_catalog(
                 info[loader] = deepcopy(info[loader])
                 spec = info[loader]["input"]["required"]["image"]
                 if isinstance(spec[0], list):
-                    spec[0] = []
+                    spec[0] = "COMBO"
                 if len(spec) > 1:
                     spec[1].pop("options", None)
                     spec[1].pop("default", None)
