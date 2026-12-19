@@ -256,7 +256,7 @@ and exporter.
 
 Call `steersman.generation.generate(project, client, workflow, overrides=values)`
 with a project directory, an open ComfyUI client and a saved workflow path.
-Omit overrides to use saved settings. The default exporter fetches the
+Omit overrides to use saved settings. Media fields still require explicit `sources`. The default exporter fetches the
 target's `/object_info`, applies named form edits and converts the edited
 graph to a prompt. Positional widgets need the server's `input_order`.
 If the server lists more editable widgets than the workflow saves,

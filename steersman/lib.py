@@ -228,6 +228,10 @@ def _prepare(
             for f in fields
             if f.value != job.values[f.key]
         }
+        if isinstance(job, SaveJob) and any(
+            f.key in values for f in media_fields(annotation)
+        ):
+            raise HTTPException(422, "Save keeps the recorded ComfyUI image names.")
         if values and annotation:
             settings = output.resolved_inputs | values
             if not recorded:

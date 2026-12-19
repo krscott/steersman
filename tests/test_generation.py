@@ -1139,8 +1139,10 @@ def media_workflow(catalog: dict[str, Any]) -> dict[str, Any]:
     return graph
 
 
-def test_media_export(catalog: dict[str, Any]) -> None:
+@pytest.mark.parametrize("options", [["NEW.PNG"], "COMBO"])
+def test_media_export(catalog: dict[str, Any], options: str | list[str]) -> None:
     graph = media_workflow(catalog)
+    catalog["LoadImage"]["input"]["required"]["image"][0] = options
     _, output = resolve(
         graph, partial(export_with_catalog, catalog), {"photo": "new.png"}
     )
@@ -1149,6 +1151,11 @@ def test_media_export(catalog: dict[str, Any]) -> None:
 
 def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
     graph = media_workflow(catalog)
+    graph["nodes"][0]["widgets_values"] = {
+        "image": "gone.png",
+        "upload": "image",
+        "extension": "keep",
+    }
     png = image_bytes("PNG")
     digest = hashlib.sha256(png).hexdigest()
     name = f"steersman-{digest}.png"
@@ -1221,6 +1228,16 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
             ).json()
             assert copied["sources"] == {"photo": {"path": name, "sha256": digest}}
             assert copied["fields"][0]["value"] == name
+            save = await app.post(
+                "/api/save",
+                headers={"X-Steersman": "save"},
+                json={
+                    **copied,
+                    "values": {"photo": "private/path.png"},
+                    "name": "Copy",
+                },
+            )
+            assert save.status_code == 422
             assert posts == ["/upload/image", "/upload/image", "/prompt"]
 
     with httpx.Client(
@@ -1238,6 +1255,9 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
         assert posts == ["/upload/image", "/upload/image", "/prompt"]
         (other,) = generate(tmp_path, client, "example.json", sources={"photo": source})
         for path in (original, other):
+            assert json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][
+                "widgets_values"
+            ] == {"image": name, "upload": "image", "extension": "keep"}
             output = parse_companion(
                 path.with_suffix(".json").read_bytes()
             ).extra.steersman_output

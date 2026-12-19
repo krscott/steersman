@@ -219,22 +219,26 @@ def export_with_catalog(
         # LoadImage lists only files currently on the server. A recorded file
         # may be gone, and new files are uploaded only after validating edits.
         media = {str(f.node_id): f for f in media_fields(form)}
+        named_images: dict[int, Document] = {}
         if media:
-            info = deepcopy(info)
-            for node in cast(Any, workflow)["nodes"]:
+            info = {**info, "LoadImage": deepcopy(info["LoadImage"])}
+            spec = info["LoadImage"]["input"]["required"]["image"]
+            options = spec[1].get("options", []) if spec[0] == "COMBO" else spec[0]
+            for index, node in enumerate(cast(Any, workflow)["nodes"]):
                 field = media.get(str(node["id"]))
                 if not field:
                     continue
                 if node["type"] != "LoadImage" or field.input != "image":
                     raise _InvalidWorkflow("Media fields require LoadImage.image")
                 widgets = node["widgets_values"]
-                saved = (
-                    node["widgets_values"]["image"]
-                    if isinstance(widgets, dict)
-                    else widgets[0]
-                )
-                spec = info["LoadImage"]["input"]["required"]["image"]
-                options = spec[1]["options"] if spec[0] == "COMBO" else spec[0]
+                if isinstance(widgets, dict):
+                    saved = node["widgets_values"]["image"]
+                    if field.key in overrides:
+                        named_images[index] = node["widgets_values"] | {
+                            "image": overrides[field.key]
+                        }
+                else:
+                    saved = widgets[0]
                 for value in (saved, overrides.get(field.key)):
                     if isinstance(value, str) and value not in options:
                         options.append(value)
@@ -271,6 +275,9 @@ def export_with_catalog(
             raise _InvalidWorkflow(
                 "Check form values against the target widget options."
             )
+        # apply_slots can flatten named widgets and discard extension keys.
+        for index, values in named_images.items():
+            edited["nodes"][index]["widgets_values"] = values
         prompt = _converter.convert_ui_to_api(_conversion_graph(edited), info)
         if not prompt or not graph.validate_workflow(prompt)["valid"]:
             raise _InvalidWorkflow(
