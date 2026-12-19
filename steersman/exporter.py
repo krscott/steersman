@@ -105,9 +105,7 @@ def _conversion_graph(workflow: dict[str, Any]) -> dict[str, Any]:
     return {**workflow, "links": links}
 
 
-def _check_layout(
-    graph: Any, info: dict[str, Any], workflow: dict[str, Any], *, uploading: bool
-) -> None:
+def _check_layout(graph: Any, info: dict[str, Any], workflow: dict[str, Any]) -> None:
     seen: set[str] = set()
     for node in workflow["nodes"]:
         key = str(node["id"])
@@ -119,26 +117,12 @@ def _check_layout(
         if alias != kind and alias in info:
             raise _InvalidWorkflow("Conflicting node classes. Re-save in ComfyUI.")
         values = node.get("widgets_values")
-        if node.get("mode") in (2, 4) or kind not in info:
-            continue
-        # Uploading can reorder the server's image list. An implicit first
-        # option would reopen as a different input in the saved workflow.
         if (
-            uploading
-            and kind == "LoadImage"
-            and not any(
-                socket.get("name") == "image" and socket.get("link") is not None
-                for socket in node.get("inputs", [])
-            )
+            node.get("mode") in (2, 4)
+            or kind not in info
+            or not isinstance(values, list)
+            or not values
         ):
-            match values:
-                case [str(name), *_] | {"image": str(name)} if name.strip():
-                    pass
-                case _:
-                    raise _InvalidWorkflow(
-                        "Choose an image for every LoadImage node in ComfyUI."
-                    )
-        if not isinstance(values, list) or not values:
             continue
         values = node["widgets_values"]  # Retain the dynamic JSON element type.
         schema = info[kind]
@@ -236,34 +220,32 @@ def export_with_catalog(
         named_images: dict[int, Document] = {}
         if media:
             info = {**info, "LoadImage": deepcopy(info["LoadImage"])}
-            # Legacy lists normalize case. Never add a first option because
-            # it would become the default for other LoadImage nodes.
-            options = info["LoadImage"]["input"]["required"]["image"][0]
+            # An upload can change the first available filename. Resolve every
+            # image from the graph without catalog defaults or case folding.
+            spec = info["LoadImage"]["input"]["required"]["image"]
+            if isinstance(spec[0], list):
+                spec[0] = []
+            if len(spec) > 1:
+                spec[1].pop("options", None)
+                spec[1].pop("default", None)
             for index, node in enumerate(cast(Any, workflow)["nodes"]):
                 field = media.get(str(node["id"]))
                 if not field:
                     continue
                 if node["type"] != "LoadImage" or field.input != "image":
                     raise _InvalidWorkflow("Media fields require LoadImage.image")
-                widgets = node["widgets_values"]
-                if isinstance(widgets, dict):
-                    saved = node["widgets_values"]["image"]
-                    if field.key in overrides:
-                        named_images[index] = node["widgets_values"] | {
-                            "image": overrides[field.key]
-                        }
-                else:
-                    saved = widgets[0]
-                if isinstance(options, list) and options:
-                    for value in (saved, overrides.get(field.key)):
-                        if isinstance(value, str) and value not in options:
-                            cast(list[str], options).append(value)
+                if field.key in overrides and isinstance(
+                    node.get("widgets_values"), dict
+                ):
+                    named_images[index] = node["widgets_values"] | {
+                        "image": overrides[field.key]
+                    }
         graph = _engine.Graph.from_object_info(info)
-        _check_layout(graph, info, workflow, uploading=bool(media))
+        _check_layout(graph, info, workflow)
         for definition in (
             cast(Any, workflow).get("definitions", {}).get("subgraphs", [])
         ):
-            _check_layout(graph, info, definition, uploading=bool(media))
+            _check_layout(graph, info, definition)
         schema = graph.get_template_schema("", workflow)
         if schema.get("warnings"):
             raise _InvalidWorkflow("Unreadable saved widget order. Re-save in ComfyUI.")

@@ -1160,13 +1160,20 @@ def test_media_export(catalog: dict[str, Any], spec: list[Any]) -> None:
     assert output.resolved_inputs == {"photo": "new.png"}
 
 
-@pytest.mark.parametrize("options", [[], ["z.png"]])
+@pytest.mark.parametrize(
+    "spec",
+    [
+        [[], {"image_upload": True}],
+        [["z.png"], {"image_upload": True}],
+        ["COMBO", {"image_upload": True, "options": ["z.png"], "default": "z.png"}],
+    ],
+)
 @pytest.mark.parametrize("widgets", [[], {"upload": "image"}])
 def test_no_invented_image_default(
-    catalog: dict[str, Any], options: list[str], widgets: object
+    catalog: dict[str, Any], spec: list[Any], widgets: object
 ) -> None:
     graph = media_workflow(catalog)
-    catalog["LoadImage"]["input"]["required"]["image"][0] = options
+    catalog["LoadImage"]["input"]["required"]["image"] = spec
     graph["nodes"].extend(
         [
             dict(
@@ -1183,8 +1190,26 @@ def test_no_invented_image_default(
         ]
     )
     graph["links"].append([7, 10, 0, 11, 0, "IMAGE"])
-    with pytest.raises(ValueError, match="every LoadImage"):
-        resolve(graph, partial(export_with_catalog, catalog), {"photo": "new.png"})
+    export = partial(export_with_catalog, catalog)
+    with pytest.raises(ValueError):
+        resolve(graph, export, {"photo": "new.png"})
+    graph["nodes"][3]["inputs"] = [dict(name="image", type="COMBO", link=8)]
+    graph["nodes"].append(
+        dict(
+            graph["nodes"][0],
+            id=12,
+            type="PrimitiveNode",
+            mode=4,
+            widgets_values=["explicit.png"],
+            outputs=[dict(name="COMBO", type="COMBO", links=[8])],
+        )
+    )
+    graph["links"].append([8, 12, 0, 10, 0, "COMBO"])
+    with pytest.raises(ValueError):
+        resolve(graph, export, {"photo": "new.png"})
+    graph["nodes"][-1]["mode"] = 0
+    _, output = resolve(graph, export, {"photo": "new.png"})
+    assert output.prompt["10"].inputs["image"] == "explicit.png"
 
 
 def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
