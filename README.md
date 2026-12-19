@@ -146,7 +146,7 @@ identifying it again.
 Discovery can ask ComfyUI to enumerate
 a folder. Discovery skips malformed relative names and preserves native spelling.
 Concurrent identification uses empty lock files in the adjacent `locks` directory.
-Nothing scans or hashes at startup. Generation and replay do not
+The registry performs no startup scans or hashing. Generation and replay do not
 consult this registry yet. It performs no downloads or integrity verification.
 
 ## Development
