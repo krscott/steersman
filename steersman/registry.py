@@ -134,7 +134,12 @@ def identify(name: ModelName, file: Path) -> Model:
         fcntl.flock(lock, fcntl.LOCK_EX)
         digest = _read(path).cache.get(before)
         if digest is None:
-            with file.open("rb") as stream:
+            # A FIFO swapped in since stat must not block before fstat.
+            with open(
+                file,
+                "rb",
+                opener=lambda path, flags: os.open(path, flags | os.O_NONBLOCK),
+            ) as stream:
                 if _revision(os.fstat(stream.fileno())) != before:
                     raise ValueError("Model changed before hashing")
                 digest = hashlib.file_digest(stream, "sha256").hexdigest()

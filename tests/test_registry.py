@@ -1,4 +1,5 @@
 import hashlib
+import os
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
@@ -123,3 +124,20 @@ def test_invalid_name_before_io(tmp_path: Path) -> None:
     invalid = NAME.model_copy(update={"name": "bad\udc80"})
     with pytest.raises(ValueError):
         identify(invalid, tmp_path / "absent")
+
+
+def test_reject_fifo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    file = tmp_path / "weights"
+    file.touch()
+    original = os.open
+
+    def swap(path: str, flags: int) -> int:
+        assert flags & os.O_NONBLOCK
+        file.unlink()
+        os.mkfifo(file)
+        return original(path, flags)
+
+    monkeypatch.setattr(os, "open", swap)
+    with pytest.raises(ValueError, match="regular"):
+        identify(NAME, file)
+    assert not models()
