@@ -64,7 +64,7 @@ and reload the page for saved results before submitting again. Restart to discov
 
 Expose a LoadImage node with a form field such as
 `{"key":"photo","kind":"media","node_id":2,"input":"image"}`.
-Set every LoadImage filename explicitly or supply it through an active link.
+Set LoadImage and LoadImageMask filenames explicitly or supply them through active links.
 Uploads can change the first available filename. Choose a PNG, JPEG, GIF
 or WebP for each media field. **Generate** sends the
 whole file (including metadata) to ComfyUI under a SHA-256 based name.

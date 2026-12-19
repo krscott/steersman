@@ -1168,16 +1168,21 @@ def test_media_export(catalog: dict[str, Any], spec: list[Any]) -> None:
         ["COMBO", {"image_upload": True, "options": ["z.png"], "default": "z.png"}],
     ],
 )
-@pytest.mark.parametrize("widgets", [[], {"upload": "image"}])
+@pytest.mark.parametrize(
+    "loader,widgets",
+    [("LoadImage", []), ("LoadImage", {"upload": "image"}), ("LoadImageMask", [])],
+)
 def test_no_invented_image_default(
-    catalog: dict[str, Any], spec: list[Any], widgets: object
+    catalog: dict[str, Any], spec: list[Any], loader: str, widgets: object
 ) -> None:
     graph = media_workflow(catalog)
     catalog["LoadImage"]["input"]["required"]["image"] = spec
+    catalog[loader] = catalog["LoadImage"]
     graph["nodes"].extend(
         [
             dict(
                 graph["nodes"][0],
+                type=loader,
                 id=10,
                 widgets_values=widgets,
                 outputs=[dict(name="IMAGE", type="IMAGE", links=[7])],
@@ -1210,6 +1215,9 @@ def test_no_invented_image_default(
     graph["nodes"][-1]["mode"] = 0
     _, output = resolve(graph, export, {"photo": "new.png"})
     assert output.prompt["10"].inputs["image"] == "explicit.png"
+    graph["nodes"][-1]["widgets_values"] = [" "]
+    with pytest.raises(ValueError):
+        resolve(graph, export, {"photo": "new.png"})
 
 
 def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
