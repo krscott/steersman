@@ -35,6 +35,8 @@ class Form(BaseModel):
         keys: set[str] = set()
         targets: set[tuple[str, str]] = set()
         for field in self.fields:
+            if field.kind == "media" and field.input != "image":
+                raise ValueError("Media fields require LoadImage.image")
             if field.key in keys:
                 raise ValueError(f"Duplicate field key {field.key!r}")
             keys.add(field.key)

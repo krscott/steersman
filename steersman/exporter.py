@@ -237,7 +237,7 @@ def export_with_catalog(
                 field = media.get(str(node["id"]))
                 if not field:
                     continue
-                if node["type"] != "LoadImage" or field.input != "image":
+                if node["type"] != "LoadImage":
                     raise _InvalidWorkflow("Media fields require LoadImage.image")
                 if field.key in overrides and isinstance(
                     node.get("widgets_values"), dict
