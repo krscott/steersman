@@ -107,6 +107,41 @@ was lost after eviction or a restart. Execution failures raise
 `ExecutionError`. HTTP errors propagate through HTTPX. A timed-out submission
 may already be queued.
 
+## Model registry
+
+The Python backend shares one registry across projects on a trusted Linux
+machine. Use it explicitly from the development shell.
+
+```python
+from pathlib import Path
+from steersman.comfyui import connect
+from steersman.registry import ModelName, discover, identify, models, register
+
+with connect() as client:
+    print(discover(client, "loras"))  # one ComfyUI folder, names only
+
+name = ModelName(folder="loras", name="example.safetensors")
+model = identify(name, Path("example.safetensors"))  # selected local file
+print([entry for entry in models() if name in entry.names])
+```
+
+Use `register(name, sha256=digest, source=url)` with a known lowercase
+SHA-256 even if the file is gone. Omit unknown sources. Supply only public
+acquisition URLs such as `https://civitai.com/api/download/models/123`
+or a Hugging Face `owner/repo/resolve/<40-hex-commit>/file` URL with
+simple path components. Credentials, query strings and fragments are rejected.
+Sources are caller assertions. A version link can serve multiple variants.
+Only the digest identifies the bytes. Names can map to multiple digests.
+
+`$XDG_DATA_HOME/steersman/models.json` (default
+`~/.local/share/steersman/models.json`) retains names, sources and file
+revision metadata across removals. Keep it private. Local paths are omitted.
+Identification streams the file on first use and reuses the hash for matching
+device, inode, size and nanosecond modification and change times. This assumes
+reliable local filesystem timestamps. Discovery can ask ComfyUI to enumerate
+a folder. Nothing scans or hashes at startup. Generation and replay do not
+consult this registry yet. It performs no downloads or integrity verification.
+
 ## Development
 
 Run `nix develop -c just run [directory]` from the checkout to install locked

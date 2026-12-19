@@ -160,6 +160,12 @@ def _workflow_path(path: str) -> bool:
 class ComfyUI:
     _http: httpx.Client
 
+    def model_names(self, folder: str) -> list[str]:
+        if not re.fullmatch(r"[a-zA-Z0-9_-]+", folder):
+            raise ValueError("Expected a ComfyUI model folder")
+        response = self._http.get(f"models/{folder}").raise_for_status()
+        return _paths.validate_json(response.content)
+
     def workflows(self) -> list[str]:
         response = self._http.get(
             "userdata", params={"dir": "workflows", "recurse": "true"}

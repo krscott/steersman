@@ -6,6 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from steersman.comfyui import ComfyUI, Document, ExecutionError, connect
+from steersman.registry import ModelName, discover
 
 type Exchange = tuple[str, int, bytes]
 PROMPT: Document = {"1": {"class_type": "Example", "inputs": {}}}
@@ -172,3 +173,16 @@ def test_validation_error_privacy(server: tuple[ComfyUI, list[Exchange]]) -> Non
 def test_invalid_save_name(name: str) -> None:
     with connect() as client, pytest.raises(ValueError):
         client.create_workflow(name, {})
+
+
+def test_model_discovery(server: tuple[ComfyUI, list[Exchange]]) -> None:
+    client, script = server
+    script.append(("GET /comfy/models/loras", 200, b'["group/model.safetensors"]'))
+    assert discover(client, "loras") == [
+        ModelName(folder="loras", name="group/model.safetensors")
+    ]
+    with pytest.raises(ValueError):
+        discover(client, "../userdata")
+    script.append(("GET /comfy/models/loras", 200, b'["../private"]'))
+    with pytest.raises(ValueError):
+        discover(client, "loras")
