@@ -25,9 +25,9 @@ from steersman.comfyui import (
     InvalidWorkflowName,
     Submission,
 )
-from steersman.companion import Output, companion_path, parse_companion
+from steersman.companion import Output, SourceMedia, companion_path, parse_companion
 from steersman.exporter import export_with_catalog
-from steersman.form import read_form
+from steersman.form import media_fields, read_form
 from steersman.generation import (
     Export,
     ReplayMismatch,
@@ -88,7 +88,7 @@ class WorkflowForm(BaseModel):
     batch_size: str | None = None
     batch_key: str | None = None
     matched: str | None = None
-    source_hashes: dict[str, str] = {}
+    sources: dict[str, SourceMedia] = {}
 
 
 class Job(BaseModel):
@@ -196,7 +196,7 @@ def _prepare(
     ]
     workflow = WorkflowForm(path=path, revision=revision, fields=fields)
     if recorded:
-        workflow.source_hashes = {k: s.sha256 for k, s in recorded.sources.items()}
+        workflow.sources = recorded.sources
     # Only a single batch input gives an unambiguous placeholder estimate.
     batches = [
         (node_id, node.inputs["batch_size"])
@@ -632,15 +632,13 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             job.values.update({k: s.name for k, s in selected.items()})
             resolved, output = edited(job)
             form = read_form(resolved.workflow)
-            media: set[str] = (
-                {f.key for f in form.fields if f.kind == "media"} if form else set()
-            )
+            media = {f.key for f in media_fields(form)}
             if selected.keys() != media:
                 raise HTTPException(
                     422, "Choose a local image for each media field. Nothing submitted."
                 )
             try:
-                upload(client, output, selected)
+                upload(client, resolved.workflow, output, selected)
             except (ValueError, httpx.HTTPError):
                 raise HTTPException(
                     502,

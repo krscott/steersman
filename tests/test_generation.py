@@ -1203,6 +1203,12 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
                 values={"photo": str(tmp_path / "private.png")},
             )
             assert (await app.post("/api/generate", json=job)).status_code == 422
+            mpo = BytesIO()
+            Image.new("RGB", (3, 3)).save(
+                mpo, "MPO", save_all=True, append_images=[Image.new("RGB", (3, 3))]
+            )
+            job["uploads"] = {"photo": base64.b64encode(mpo.getvalue()).decode()}
+            assert (await app.post("/api/generate", json=job)).status_code == 422
             assert not posts
             job["uploads"] = {"photo": base64.b64encode(png).decode()}
             assert (await app.post("/api/generate", json=job)).status_code == 502
@@ -1213,7 +1219,7 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
             copied = (
                 await app.get("/api/form", params={"path": item["source"]})
             ).json()
-            assert copied["source_hashes"] == {"photo": digest}
+            assert copied["sources"] == {"photo": {"path": name, "sha256": digest}}
             assert copied["fields"][0]["value"] == name
             assert posts == ["/upload/image", "/upload/image", "/prompt"]
 
@@ -1225,6 +1231,11 @@ def test_source_images(tmp_path: Path, catalog: dict[str, Any]) -> None:
         (original,) = discover(tmp_path)
         source = original.parent / name
         assert source.read_bytes() == png
+        undecodable = tmp_path / "bad\udce9.png"
+        undecodable.write_bytes(png)
+        with pytest.raises(ValueError):
+            generate(tmp_path, client, "example.json", sources={"photo": undecodable})
+        assert posts == ["/upload/image", "/upload/image", "/prompt"]
         (other,) = generate(tmp_path, client, "example.json", sources={"photo": source})
         for path in (original, other):
             output = parse_companion(

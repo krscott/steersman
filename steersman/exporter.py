@@ -11,7 +11,7 @@ from typing import Any, cast
 
 from steersman.comfyui import ComfyUI, Document
 from steersman.companion import ModelReference
-from steersman.form import Form
+from steersman.form import Form, media_fields
 
 # The upstream modules lack type stubs. Keep their dynamic API at this boundary.
 _engine = import_module("comfy_cli.cql.engine")
@@ -218,11 +218,7 @@ def export_with_catalog(
         info = _engine.migrate_default_input(raw)
         # LoadImage lists only files currently on the server. A recorded file
         # may be gone, and new files are uploaded only after validating edits.
-        media = (
-            {str(f.node_id): f for f in form.fields if f.kind == "media"}
-            if form
-            else {}
-        )
+        media = {str(f.node_id): f for f in media_fields(form)}
         if media:
             info = deepcopy(info)
             for node in cast(Any, workflow)["nodes"]:

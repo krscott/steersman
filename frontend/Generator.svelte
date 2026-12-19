@@ -20,7 +20,7 @@
   import { onMount } from 'svelte'
 
   type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'number' | 'boolean', value: string, file?: File }
-  type Workflow = { source_hashes: Record<string, string>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
+  type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
   let { busy = $bindable(), onPending, onSaved, replaying }: { busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
@@ -125,7 +125,7 @@
           return
         }
         const bytes = await field.file.arrayBuffer()
-        const expected = workflow.source_hashes[field.key]
+        const expected = workflow.sources[field.key]?.sha256
         if (expected) {
           const digest = await crypto.subtle.digest('SHA-256', bytes)
           const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
@@ -180,6 +180,9 @@
     {#each workflow.fields as field (field)}
       <label>{field.key}
         {#if field.kind === 'media'}
+          {#if workflow.sources[field.key]?.path}
+            <small>Recorded source path<br />{workflow.sources[field.key].path}</small>
+          {/if}
           <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onchange={event => field.file = event.currentTarget.files?.[0]} />
           <small>Generate uploads this image to ComfyUI and saves a copy with the batch.</small>
         {:else if field.kind === 'boolean'}
@@ -201,7 +204,10 @@
       <label>New workflow name (without .json)
         <input type="text" maxlength="80" bind:value={name} />
       </label>
-      <button disabled={!name || replaying || workflow.fields.some(field => field.file)} onclick={() => run('save')}>Save to ComfyUI</button>
+      {#if workflow.fields.some(field => field.kind === 'media')}
+        <p>Save keeps the recorded ComfyUI image names. Only Generate uploads selected files.</p>
+      {/if}
+      <button disabled={!name || replaying} onclick={() => run('save')}>Save to ComfyUI</button>
     {/if}
   {:else if !paths.length && !pending && !error}
     <p>No workflows found. Save one in ComfyUI and refresh.</p>
@@ -219,6 +225,7 @@
   .picker { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: .5rem }
   fieldset > * { margin-bottom: 1rem }
   input, textarea, select { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; font-size: .95rem; color: inherit; background: #191c20; border: 1px solid #555e67; padding: .6rem; border-radius: .4rem }
+  small { overflow-wrap: anywhere }
   textarea { resize: vertical }
   .run { background: #93dbcc; color: #141619; font-weight: 600; width: 100% }
   .run:hover:enabled { background: #a7efdf }

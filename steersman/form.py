@@ -45,6 +45,10 @@ class Form(BaseModel):
         return self
 
 
+def media_fields(form: Form | None) -> list[FormField]:
+    return [f for f in form.fields if f.kind == "media"] if form else []
+
+
 class _Input(BaseModel):
     name: str
     link: object = None

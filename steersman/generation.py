@@ -27,7 +27,7 @@ from steersman.companion import (
 )
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
-from steersman.form import Form, FormField, read_form
+from steersman.form import Form, FormField, media_fields, read_form
 
 type Exporter = Callable[[Document, Form | None, Document], Export]
 
@@ -140,30 +140,40 @@ def _suffix(data: bytes) -> str:
         image.verify()
     with Image.open(BytesIO(data), formats=list(suffixes)) as image:
         image.load()
-        assert image.format is not None
+        if image.format not in suffixes:
+            raise ValueError(f"Unsupported image format: {image.format}")
         return suffixes[image.format]
 
 
 @dataclass(frozen=True)
 class Source:
     data: bytes
-    record: SourceMedia
+    sha256: str
     name: str
 
     @classmethod
     def image(cls, data: bytes) -> "Source":
         digest = hashlib.sha256(data).hexdigest()
         name = f"steersman-{digest}{_suffix(data)}"
-        return cls(data, SourceMedia(path=name, sha256=digest), name)
+        return cls(data, digest, name)
 
 
-def upload(client: ComfyUI, output: Output, sources: dict[str, Source]) -> None:
+def upload(
+    client: ComfyUI,
+    workflow: Document,
+    output: Output,
+    sources: dict[str, Source],
+    *,
+    paths: dict[str, str] | None = None,
+) -> None:
+    if not sources:
+        return
     for key, source in sources.items():
-        if output.resolved_inputs.get(key) != source.name:
-            raise ValueError("Source does not match resolved input")
-    for key, source in sources.items():
+        path = paths[key] if paths is not None else source.name
+        output.sources[key] = SourceMedia(path=path, sha256=source.sha256)
+    _record(workflow, output)
+    for source in sources.values():
         client.upload_image(source.name, source.data)
-        output.sources[key] = source.record
 
 
 def generate(
@@ -185,9 +195,7 @@ def generate(
         export = partial(export_workflow, client)
     graph = client.workflow(workflow)
     form = read_form(graph)
-    media: set[str] = (
-        {f.key for f in form.fields if f.kind == "media"} if form else set()
-    )
+    media = {f.key for f in media_fields(form)}
     if set(sources or {}) != media or media.intersection(overrides or {}):
         raise ValueError("Choose a source file for each media field")
     paths = {k: p.resolve(strict=True) for k, p in (sources or {}).items()}
@@ -195,13 +203,14 @@ def generate(
     values: Document = dict(overrides or {})
     values.update({key: source.name for key, source in selected.items()})
     resolved, output = resolve(graph, export, values)
+    recorded: dict[str, str] = {}
     for key, path in paths.items():
         try:
             relative = os.path.relpath(path, project.resolve() / output.batch_id)
         except ValueError:  # Different drives
             relative = str(path)
-        selected[key].record.path = relative
-    upload(client, output, selected)
+        recorded[key] = relative
+    upload(client, resolved.workflow, output, selected, paths=recorded)
     return save_batch(
         project, client.submit(resolved.prompt), resolved.workflow, output, polls=polls
     )
