@@ -29,7 +29,29 @@ project. Use only trusted servers and workflows.
 
 Choose a saved workflow. [Form](#workflow-forms) fields start with saved
 values. Without a form, Generate runs the saved settings. Refresh reloads
-the list and discards edits. Edits apply to the run only.
+the list and discards edits.
+
+Open a trusted gallery image and choose **Copy to Generator** to replace the
+current form with its companion’s workflow and resolved settings. This needs
+ComfyUI’s node definitions, even when the original or saved workflow is gone.
+Copy submits nothing. **Generate** creates a new batch and leaves the source
+and ComfyUI workflows alone. Copy checks that the current node definitions
+reproduce the recorded inputs. Steersman rejects edits to a copy if it cannot
+reopen the result with the same settings or detects changes to unrelated inputs.
+
+Copy selects the first saved workflow in path order with the same executable
+nodes, connections, fixed inputs and form mappings. Layout and editable defaults
+can differ. If a selector changes inputs outside the form, Copy treats those
+differences as a separate workflow. Generate uses the companion and your edits.
+Refresh clears cached comparisons and picks up external changes.
+
+If no match is available, enter a new name and choose **Save to ComfyUI**.
+This selects the new workflow without resetting the form. It sends the
+editable workflow with current edits, form and extensions to the configured
+server, excluding Steersman’s output and result records. Review the workflow
+for sensitive content first. Steersman requests `overwrite=false`. Avoid
+simultaneous saves to the same name from other clients because ComfyUI checks
+for conflicts before writing.
 
 Generate runs one batch at a time. You can browse the gallery while waiting.
 Pending tiles at the front of the gallery estimate the batch from a single

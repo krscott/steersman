@@ -1,5 +1,6 @@
 import asyncio
 import json
+from functools import partial
 from io import BytesIO
 from pathlib import Path
 from typing import Any
@@ -11,9 +12,9 @@ from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, ExecutionError
 from steersman.companion import ModelReference, parse_companion
-from steersman.exporter import export_workflow
+from steersman.exporter import export_with_catalog, export_workflow
 from steersman.form import Form, read_form
-from steersman.generation import Export, generate
+from steersman.generation import Export, generate, resolve
 from steersman.lib import create_app
 from steersman.project import discover
 
@@ -511,7 +512,7 @@ def test_dynamic_export(
 ) -> None:
     client, script = server
     fields = [dict(key="seed", kind="integer", node_id=1, input="sampling_mode.seed")]
-    graph = dict(
+    graph: dict[str, Any] = dict(
         version=0.4,
         last_node_id=1,
         last_link_id=0,
@@ -538,7 +539,7 @@ def test_dynamic_export(
         prompt=["STRING"],
         sampling_mode=["COMFY_DYNAMICCOMBO_V3", dict(options=options)],
     )
-    info = dict(
+    info: dict[str, Any] = dict(
         TextGenerate=dict(
             input=dict(required=inputs),
             input_order=dict(required=list(inputs)),
@@ -619,6 +620,41 @@ def test_dynamic_export(
 
     asyncio.run(check())
 
+    # In a named widget map the old selector's hidden children must not
+    # override the new defaults when preserving unrelated extension keys.
+    fields.pop(0)
+    graph["nodes"][0]["widgets_values"] = {
+        "prompt": "hello",
+        "sampling_mode": "on",
+        "sampling_mode.temperature": 0.3,
+        "sampling_mode.seed": 123,
+        "preview": {"keep": True},
+    }
+    _, output = resolve(graph, partial(export_with_catalog, info), {})
+    graph["extra"]["steersman_output"] = output.model_dump()
+    (tmp_path / "named.json").write_text(json.dumps(graph))
+    script.extend([(INFO, 200, json.dumps(info).encode())] * 2)
+
+    async def check_named() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            images = (await app.get("/api/project")).json()["images"]
+            source = next(
+                item["source"] for item in images if item["name"] == "named.png"
+            )
+            form = (await app.get("/api/form", params={"path": source})).json()
+            assert form["fields"][0]["value"] == "on"
+            result = await app.post(
+                "/api/generate",
+                headers={"Origin": origin, "X-Steersman": "generate"},
+                json=dict(**form, values={"mode": "other"}),
+            )
+            assert result.status_code == 422 and "other saved inputs" in result.text
+
+    asyncio.run(check_named())
+
 
 def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
     client, script = server
@@ -655,6 +691,7 @@ def test_model_override(server: Server, catalog: dict[str, Any]) -> None:
 
 @pytest.mark.parametrize("annotated", [False, True])
 def test_generator(
+    workflow_posts: list[bytes],
     server: Server,
     tmp_path: Path,
     expected_prompt: Document,
@@ -666,6 +703,7 @@ def test_generator(
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
     client, script = server
     graph = json.loads(WORKFLOW.read_bytes())
+    graph["extra"]["other"] = 42
     saved = 2**63 + 1
     if annotated:
         graph["extra"]["steersman"] = dict(
@@ -770,6 +808,215 @@ def test_generator(
             failure = await app.get("/api/workflows")
             assert failure.status_code == 502 and "private" not in failure.text
             assert (await app.get("/api/project")).json()["images"] == [newest, item]
+
+            original = tmp_path / item["name"]
+            metadata = original.with_suffix(".json")
+            before = metadata.read_bytes()
+            if annotated:
+                original.unlink()
+            listing = "GET /comfy/userdata?dir=workflows&recurse=true"
+            graph["nodes"][0]["pos"] = [500, 600]
+            candidate = json.dumps(graph).encode()
+            graph["nodes"][0]["widgets_values"][0] += 1
+            different = json.dumps(graph).encode()
+            remapped = json.loads(candidate)
+            remapped["extra"]["steersman"] = dict(
+                version=1,
+                fields=[dict(key="size", kind="integer", node_id=7, input="height")],
+            )
+            rewired = json.loads(candidate)
+            rewired["links"][1][1] = 2
+            rewired["nodes"][0]["outputs"][0]["links"].append(6)
+            rewired["nodes"][1]["outputs"][0]["links"] = []
+            prefix = "GET /comfy/userdata/workflows%2F"
+            script.extend(
+                [
+                    changed,
+                    info,
+                    (
+                        listing,
+                        200,
+                        b'["z.json","example.json","bad.json","a.json","c.json","d.json"]',
+                    ),
+                    info,
+                    (prefix + "a.json", 200, different),
+                    (prefix + "bad.json", 503, b"offline"),
+                    (prefix + "c.json", 200, json.dumps(remapped).encode()),
+                    (prefix + "d.json", 200, json.dumps(rewired).encode()),
+                    (GET, 200, candidate),
+                    info,
+                    (prefix + "bad.json", 200, b"{}"),
+                    info,
+                    POST,
+                    (HISTORY, 200, history("output")),
+                    view("output", png),
+                ]
+            )
+            params = {"path": item["source"]}
+            stale = await app.get("/api/form", params=params)
+            assert stale.status_code == 409
+            # A failed listing leaves the snapshot usable.
+            assert (await app.get("/api/form", params=params)).json()["matched"] is None
+            await app.get("/api/workflows")
+            copied = (await app.get("/api/form", params=params)).json()
+            assert copied["matched"] == "example.json"
+            # Valid comparisons are cached. A failed read is retried.
+            assert (await app.get("/api/form", params=params)).json() == copied
+            assert {f["key"]: f["value"] for f in copied["fields"]} == job["values"]
+            job.update(path=item["source"], revision=copied["revision"])
+            (other,) = (await app.post(url, json=job)).json()
+            assert other["batch"] != item["batch"]
+            assert original.exists() != annotated
+            assert metadata.read_bytes() == before
+
+            script.extend(
+                [(listing, 200, b'["example.json"]'), info, (GET, 200, different)]
+            )
+            await app.get("/api/workflows")
+            assert (await app.get("/api/form", params=params)).json()["matched"] is None
+
+            assert (
+                await app.post("/api/save", json=dict(job, name="test"))
+            ).status_code == 403
+            app.headers["X-Steersman"] = "save"
+            save = "POST /comfy/userdata/workflows%2Ftest.json?overwrite=false"
+            script.extend(
+                [
+                    info,
+                    (save, 200, b'"workflows/test.json"'),
+                    info,
+                    (save, 409, b"private"),
+                ]
+            )
+            if annotated:
+                job["values"]["size"] = str(saved + 6)
+            assert (
+                await app.post("/api/save", json=dict(job, name="test"))
+            ).json() == "test.json"
+            stored = json.loads(workflow_posts[0])
+            assert stored["extra"] == graph["extra"]
+            if annotated:
+                assert stored["nodes"][1]["widgets_values"][1] == saved + 6
+            conflict = await app.post("/api/save", json=dict(job, name="test"))
+            assert conflict.status_code == 409 and "private" not in conflict.text
+            assert metadata.read_bytes() == before
+            script.extend([info, (prefix + "test.json", 200, workflow_posts[0])])
+            assert (await app.get("/api/form", params=params)).json()[
+                "matched"
+            ] == "test.json"
+            metadata.write_bytes(before + b" ")
+            assert (
+                await app.post("/api/save", json=dict(job, name="test"))
+            ).status_code == 409
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize("failure", ["timeout", "disconnect", 408, 502, 504])
+def test_copy_stops_discovery_on_outage(
+    failure: str | int,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    graph = json.loads(WORKFLOW.read_bytes())
+    _, output = resolve(graph, partial(export_with_catalog, catalog), {})
+    graph["extra"]["steersman_output"] = output.model_dump()
+    (tmp_path / "source.json").write_text(json.dumps(graph))
+    reads: list[str] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/object_info":
+            return httpx.Response(200, json=catalog)
+        if request.url.path == "/userdata":
+            return httpx.Response(200, json=["a.json", "b.json"])
+        reads.append(request.url.path)
+        if isinstance(failure, int):
+            return httpx.Response(failure)
+        if failure == "disconnect":
+            raise httpx.RemoteProtocolError("disconnected")
+        raise httpx.ReadTimeout("offline")
+
+    async def check(client: ComfyUI) -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url="http://127.0.0.1",
+        ) as app:
+            await app.get("/api/workflows")
+            (item,) = (await app.get("/api/project")).json()["images"]
+            response = await app.get("/api/form", params={"path": item["source"]})
+            assert response.json()["matched"] is None
+            assert reads == ["/userdata/workflows/a.json"]
+
+    with httpx.Client(
+        base_url="http://comfy.invalid", transport=httpx.MockTransport(respond)
+    ) as client:
+        asyncio.run(check(ComfyUI(client)))
+
+
+def test_named_widget_copy(
+    workflow_posts: list[bytes],
+    server: Server,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["nodes"][1]["widgets_values"] = dict(
+        upscale_method="area",
+        width=160,
+        height=120,
+        crop="center",
+        custom="keep",
+        videopreview={"keep": True},
+    )
+    graph["extra"]["steersman"] = dict(
+        version=1,
+        fields=[
+            dict(key="size", kind="integer", node_id=7, input="width"),
+            dict(key="batch", kind="integer", node_id=2, input="batch_size"),
+        ],
+    )
+    _, output = resolve(graph, partial(export_with_catalog, catalog), {})
+    graph["extra"]["steersman_output"] = output.model_dump()
+    (tmp_path / "source.json").write_text(json.dumps(graph))
+    info = INFO, 200, json.dumps(catalog).encode()
+    script.append(info)
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            (item,) = (await app.get("/api/project")).json()["images"]
+            form = (await app.get("/api/form", params={"path": item["source"]})).json()
+            assert form["fields"][0]["value"] == "160"
+            for name, size in [("same", "160"), ("edited", "170")]:
+                script.extend(
+                    [
+                        info,
+                        (
+                            f"POST /comfy/userdata/workflows%2F{name}.json?overwrite=false",
+                            200,
+                            json.dumps(f"workflows/{name}.json").encode(),
+                        ),
+                    ]
+                )
+                result = await app.post(
+                    "/api/save",
+                    headers={"Origin": origin, "X-Steersman": "save"},
+                    json=dict(**form, values={"size": size, "batch": "3"}, name=name),
+                )
+                assert result.status_code == 200, result.text
+                stored = json.loads(workflow_posts[-1])
+                assert stored["nodes"][1]["widgets_values"] == graph["nodes"][1][
+                    "widgets_values"
+                ] | {"width": int(size)}
+                assert stored["nodes"][0]["widgets_values"][2] == 3
 
     asyncio.run(check())
 

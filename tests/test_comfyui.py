@@ -163,3 +163,12 @@ def test_validation_error_privacy(server: tuple[ComfyUI, list[Exchange]]) -> Non
         client.submit(PROMPT).result()
     for error in (graph, prompt, history):
         assert "private" not in str(error.value)
+
+
+@pytest.mark.parametrize(
+    "name",
+    ["", "../a", "a/b", "a\\b", "%2e", "CON", "lpt1", "a.", "a ", "a\n", "a" * 81],
+)
+def test_invalid_save_name(name: str) -> None:
+    with connect() as client, pytest.raises(ValueError):
+        client.create_workflow(name, {})
