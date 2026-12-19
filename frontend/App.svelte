@@ -1,4 +1,5 @@
 <script lang="ts">
+  import { tick } from 'svelte'
   import Generator, { type GalleryImage } from './Generator.svelte'
   import Picture from './Picture.svelte'
 
@@ -56,10 +57,21 @@
         return
       }
       if (browsing[index] === item && tags.length !== item.tags.length) {
-        if (tags.length > item.tags.length) draft = ''
-        if (document.activeElement?.closest('.organize')) tagInput?.focus()
+        if (tags.length > item.tags.length) {
+          draft = ''
+          if (document.activeElement?.closest('form')) tagInput?.focus()
+        } else if (document.activeElement?.matches('.chip')) {
+          viewer?.querySelector<HTMLButtonElement>('.organize [aria-pressed]')?.focus()
+        }
       }
+      const focused = document.activeElement
+      const position = visible.indexOf(item)
       Object.assign(item, result)
+      if (result.original && failure?.item === item) failure = undefined
+      await tick()
+      if (focused?.matches('button.tile') && !focused.isConnected && document.activeElement === document.body) {
+        focusResult(position)
+      }
     } catch {
       saveError = `Couldn’t confirm save for ${item.name}. Reload the gallery to check.`
     } finally {
@@ -67,13 +79,17 @@
     }
   }
 
+  function focusResult(position: number) {
+    const tiles = grid?.querySelectorAll<HTMLButtonElement>('button.tile')
+    const next = tiles?.[Math.min(position, tiles.length - 1)]
+    if (next) next.focus()
+    else searchBox?.focus()
+  }
+
   function closeViewer() {
     browsing = []
     if (document.activeElement === document.body || viewer?.contains(document.activeElement)) {
-      const tiles = grid?.querySelectorAll<HTMLButtonElement>('button.tile')
-      const next = tiles?.[Math.min(index, tiles.length - 1)]
-      if (next) next.focus()
-      else searchBox?.focus()
+      focusResult(index)
     }
   }
 
@@ -294,6 +310,7 @@
   .organize { margin-top: 1rem; padding-block: 1rem; border-block: 1px solid #32383f }
   form { margin: .65rem 0 }
   form input { flex-basis: 5rem }
+  .organize small { display: block; min-height: 1.5em }
   .chip { font-size: .85rem; padding: .4rem .65rem; margin: .15rem; max-width: 100%; color: #93dbcc }
   .star { position: absolute; left: 1rem; top: 1rem; background: #101214; padding: .2rem .4rem; font-size: 1rem; border-radius: .35rem }
   button[aria-pressed=true] { color: #ffcf89; box-shadow: inset 0 0 0 1px currentColor }

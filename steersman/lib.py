@@ -527,7 +527,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             or directory.is_symlink()
             or not os.access(directory, os.W_OK | os.X_OK)
         ):
-            raise HTTPException(403, "Project is not writable. Nothing submitted.")
+            raise HTTPException(403, "Project is not writable. Check permissions.")
         if not busy.acquire(blocking=False):
             raise HTTPException(
                 409, "Another operation is running. Try again when it finishes."
