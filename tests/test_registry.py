@@ -91,3 +91,29 @@ def test_corrupt(registry: Path) -> None:
     with pytest.raises(ValueError):
         register(NAME, sha256="a" * 64)
     assert registry.read_text() == '{"version":2}'
+
+
+def test_concurrent_identification(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    file = tmp_path / "weights"
+    file.write_bytes(b"abc")
+    calls = 0
+
+    def digest(*args: object) -> object:
+        nonlocal calls
+        calls += 1
+        return hashlib.sha256(b"abc")
+
+    monkeypatch.setattr(hashlib, "file_digest", digest)
+    with ThreadPoolExecutor(4) as pool:
+        results = list(pool.map(identify, [NAME] * 8, [file] * 8))
+    assert calls == 1
+    assert len(set(results)) == 1
+
+
+def test_revalidate_name(registry: Path) -> None:
+    invalid = NAME.model_copy(update={"name": "/private"})
+    with pytest.raises(ValueError):
+        register(invalid, sha256="a" * 64)
+    assert not registry.exists()

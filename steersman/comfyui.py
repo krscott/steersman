@@ -20,6 +20,8 @@ from pydantic import (
     field_validator,
 )
 
+MODEL_FOLDER = r"^[a-zA-Z0-9_-]+$"
+
 type Document = dict[str, JsonValue]
 
 
@@ -161,7 +163,7 @@ class ComfyUI:
     _http: httpx.Client
 
     def model_names(self, folder: str) -> list[str]:
-        if not re.fullmatch(r"[a-zA-Z0-9_-]+", folder):
+        if not re.fullmatch(MODEL_FOLDER, folder):
             raise ValueError("Expected a ComfyUI model folder")
         response = self._http.get(f"models/{folder}").raise_for_status()
         return _paths.validate_json(response.content)

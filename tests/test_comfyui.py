@@ -6,7 +6,7 @@ import pytest
 from pydantic import ValidationError
 
 from steersman.comfyui import ComfyUI, Document, ExecutionError, connect
-from steersman.registry import ModelName, discover
+from steersman.registry import discover
 
 type Exchange = tuple[str, int, bytes]
 PROMPT: Document = {"1": {"class_type": "Example", "inputs": {}}}
@@ -177,12 +177,18 @@ def test_invalid_save_name(name: str) -> None:
 
 def test_model_discovery(server: tuple[ComfyUI, list[Exchange]]) -> None:
     client, script = server
-    script.append(("GET /comfy/models/loras", 200, b'["group/model.safetensors"]'))
-    assert discover(client, "loras") == [
-        ModelName(folder="loras", name="group/model.safetensors")
+    names = [
+        "portrait #2.safetensors",
+        "group/model.safetensors",
+        r"group\model.safetensors",
     ]
+    script.append(
+        (
+            "GET /comfy/models/loras",
+            200,
+            json.dumps(["../private", *names, "/absolute"]).encode(),
+        )
+    )
+    assert [entry.name for entry in discover(client, "loras")] == names
     with pytest.raises(ValueError):
         discover(client, "../userdata")
-    script.append(("GET /comfy/models/loras", 200, b'["../private"]'))
-    with pytest.raises(ValueError):
-        discover(client, "loras")

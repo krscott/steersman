@@ -3,17 +3,24 @@
 import fcntl
 import hashlib
 import os
+import re
 import stat
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, StringConstraints, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    StringConstraints,
+    ValidationError,
+    field_validator,
+)
 
-from steersman.comfyui import ComfyUI
+from steersman.comfyui import MODEL_FOLDER, ComfyUI
 
 type Digest = Annotated[str, StringConstraints(pattern=r"^[0-9a-f]{64}$")]
-type Folder = Annotated[str, StringConstraints(pattern=r"^[a-zA-Z0-9_-]+$")]
+type Folder = Annotated[str, StringConstraints(pattern=MODEL_FOLDER)]
 type Source = Annotated[
     str,
     StringConstraints(
@@ -29,15 +36,18 @@ class _Record(BaseModel):
 
 
 class ModelName(_Record):
+    model_config = ConfigDict(revalidate_instances="always")
     folder: Folder
     name: str
 
     @field_validator("name")
     @classmethod
     def relative(cls, name: str) -> str:
-        name = name.replace("\\", "/")
-        if any(part in ("", ".", "..") for part in name.split("/")) or any(
-            c in ":?#" or not c.isprintable() for c in name
+        parts = name.replace("\\", "/").split("/")
+        if (
+            re.match(r"^[A-Za-z]:[/\\]", name)
+            or any(part in ("", ".", "..") for part in parts)
+            or "\0" in name
         ):
             raise ValueError("Expected a relative ComfyUI model name")
         return name
@@ -57,7 +67,13 @@ class _Registry(_Record):
 
 def discover(client: ComfyUI, folder: Folder) -> list[ModelName]:
     """List one native ComfyUI category without touching registry or weights."""
-    return [ModelName(folder=folder, name=name) for name in client.model_names(folder)]
+    names: list[ModelName] = []
+    for name in client.model_names(folder):
+        try:
+            names.append(ModelName(folder=folder, name=name))
+        except ValidationError:
+            continue
+    return names
 
 
 def _path() -> Path:
@@ -105,18 +121,26 @@ def register(name: ModelName, *, sha256: Digest, source: Source | None = None) -
 
 def identify(name: ModelName, file: Path) -> Model:
     """Hash one selected file on demand, reusing unchanged file revisions."""
-    before = _revision(file.stat())
-    digest = _read(_path()).cache.get(before)
-    if digest is None:
-        with file.open("rb") as stream:
-            if _revision(os.fstat(stream.fileno())) != before:
-                raise ValueError("Model changed before hashing")
-            digest = hashlib.file_digest(stream, "sha256").hexdigest()
-            if _revision(os.fstat(stream.fileno())) != before:
-                raise ValueError("Model changed while hashing")
-    if _revision(file.stat()) != before:
-        raise ValueError("Model path changed while identifying")
-    return _save(Model(sha256=digest, names=(name,)), before)
+    info = file.stat()
+    before = _revision(info)
+    path = _path()
+    locks = path.parent / "locks"
+    path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+    locks.mkdir(mode=0o700, exist_ok=True)
+    # Lock in our own data directory so other applications can use the weights.
+    with (locks / f"{info.st_dev}-{info.st_ino}").open("a") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        digest = _read(path).cache.get(before)
+        if digest is None:
+            with file.open("rb") as stream:
+                if _revision(os.fstat(stream.fileno())) != before:
+                    raise ValueError("Model changed before hashing")
+                digest = hashlib.file_digest(stream, "sha256").hexdigest()
+                if _revision(os.fstat(stream.fileno())) != before:
+                    raise ValueError("Model changed while hashing")
+        if _revision(file.stat()) != before:
+            raise ValueError("Model path changed while identifying")
+        return _save(Model(sha256=digest, names=(name,)), before)
 
 
 def _save(model: Model, revision: str | None = None) -> Model:
@@ -142,5 +166,6 @@ def _save(model: Model, revision: str | None = None) -> Model:
             with NamedTemporaryFile(dir=path.parent, delete_on_close=False) as temp:
                 temp.write(updated.model_dump_json(indent=2).encode())
                 temp.flush()
+                os.fsync(temp.fileno())
                 Path(temp.name).replace(path)
         return model

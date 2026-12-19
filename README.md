@@ -139,7 +139,9 @@ revision metadata across removals. Keep it private. Local paths are omitted.
 Identification streams the file on first use and reuses the hash for matching
 device, inode, size and nanosecond modification and change times. This assumes
 reliable local filesystem timestamps. Discovery can ask ComfyUI to enumerate
-a folder. Nothing scans or hashes at startup. Generation and replay do not
+a folder. Discovery skips malformed relative names and preserves native spelling.
+Concurrent identification uses empty lock files in the adjacent `locks` directory.
+Nothing scans or hashes at startup. Generation and replay do not
 consult this registry yet. It performs no downloads or integrity verification.
 
 ## Development
