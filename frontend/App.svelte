@@ -22,21 +22,27 @@
   let favorites = $state(false)
   let tag = $state('')
   let searchBox = $state<HTMLInputElement>()
+  let grid = $state<HTMLDivElement>()
+  let tagInput = $state<HTMLInputElement>()
   const tags = $derived([...new Set(images.flatMap(item => item.tags))].sort())
   const query = $derived(search.trim().toLowerCase())
+  const inputQuery = $derived(JSON.stringify(query).slice(1, -1))
   const visible = $derived(images.filter(item =>
     (!favorites || item.favorite) && (!tag || item.tags.includes(tag)) &&
-    (!query || [item.name, item.batch, item.seed, ...item.models, ...item.tags, item.inputs]
-      .some(value => value?.toLowerCase().includes(query)))))
+    (!query || [item.name, item.batch, item.seed, ...item.models, ...item.tags]
+      .some(value => value?.toLowerCase().includes(query)) || item.inputs.toLowerCase().includes(inputQuery))))
 
   let draft = $state('')
   let saving = $state(false)
-  let saveError = $state<{item: GalleryImage, message: string}>()
+  let replaying = $state<GalleryImage>()
+  let saveError = $state('')
+
+  const locked = $derived(saving || !!pending || !!replaying)
 
   async function save(item: GalleryImage, favorite: boolean, tags: string[]) {
-    if (saving || replaying || pending) return
+    if (locked) return
     saving = true
-    saveError = undefined
+    saveError = ''
     try {
       const response = await fetch('/api/metadata/' + item.source, {
         method: 'POST', redirect: 'error',
@@ -45,13 +51,17 @@
       })
       const result = await response.json()
       if (!response.ok) {
-        saveError = {item, message: typeof result.detail === 'string' ? result.detail : 'Check your tags and try again.'}
+        const message = typeof result.detail === 'string' ? result.detail : 'Check your tags and try again.'
+        saveError = `Couldn’t save ${item.name}. ${message}`
         return
       }
-      if (tags.length > item.tags.length && browsing[index] === item) draft = ''
+      if (browsing[index] === item && tags.length !== item.tags.length) {
+        if (tags.length > item.tags.length) draft = ''
+        if (document.activeElement?.closest('.organize')) tagInput?.focus()
+      }
       Object.assign(item, result)
     } catch {
-      saveError = {item, message: 'Couldn’t confirm save. Reload the gallery to check.'}
+      saveError = `Couldn’t confirm save for ${item.name}. Reload the gallery to check.`
     } finally {
       saving = false
     }
@@ -59,10 +69,14 @@
 
   function closeViewer() {
     browsing = []
-    if (document.activeElement === document.body) searchBox?.focus()
+    if (document.activeElement === document.body || viewer?.contains(document.activeElement)) {
+      const tiles = grid?.querySelectorAll<HTMLButtonElement>('button.tile')
+      const next = tiles?.[Math.min(index, tiles.length - 1)]
+      if (next) next.focus()
+      else searchBox?.focus()
+    }
   }
 
-  let replaying = $state<GalleryImage>()
   let failure = $state<{item: GalleryImage, message: string}>()
 
   const badges = {
@@ -150,9 +164,18 @@
         searchBox?.focus()
       }}>Clear</button>
     </div>
+    {#snippet saveNotice()}
+      {#if saveError}
+        <div class="notice" role="alert">
+          {saveError}
+          <button onclick={() => saveError = ''}>Dismiss</button>
+        </div>
+      {/if}
+    {/snippet}
+    {#if !browsing.length}{@render saveNotice()}{/if}
   {#if images.length || pending}
     {#if !visible.length && !pending}<p>No matching images. Clear filters to see all images.</p>{/if}
-    <div class="grid">
+    <div class="grid" bind:this={grid}>
       {#each Array(pending) as _, i}
         <div class="tile placeholder" aria-hidden="true">
           <div class="loading"><div class="spinner"></div></div>
@@ -183,6 +206,7 @@
         <small aria-live="polite">{index + 1} / {browsing.length}</small>
         <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <button onclick={() => viewer?.close()}>Close</button>
+        {@render saveNotice()}
       </nav>
       {#if browsing.length}{#key browsing[index]}
         {@const item = browsing[index]}
@@ -208,21 +232,21 @@
               <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
             {/if}
             <div class="organize">
-              <button aria-pressed={item.favorite} disabled={saving || !!pending || !!replaying}
+              <button aria-pressed={item.favorite} aria-disabled={locked}
                 onclick={() => save(item, !item.favorite, item.tags)}>★ Favorite</button>
               <form onsubmit={event => {
                 event.preventDefault()
                 const label = draft.trim()
                 if (label && !item.tags.includes(label)) save(item, item.favorite, [...item.tags, label])
               }}>
-                <input aria-label="New tag" placeholder="New tag" bind:value={draft} readonly={saving} />
-                <button disabled={saving || !!pending || !!replaying || !draft.trim() || item.tags.includes(draft.trim())}>Add</button>
+                <input aria-label="New tag" placeholder="New tag" bind:this={tagInput} bind:value={draft} readonly={saving} />
+                <button aria-disabled={locked} disabled={!draft.trim() || item.tags.includes(draft.trim())}>Add</button>
               </form>
               {#each item.tags as label, i}
-                <button class="chip" aria-label={'Remove tag ' + label} disabled={saving || !!pending || !!replaying}
+                <button class="chip" aria-label={'Remove tag ' + label} aria-disabled={locked}
                   onclick={() => save(item, item.favorite, item.tags.filter((_, j) => i !== j))}>{label} ×</button>
               {/each}
-              {#if saveError?.item === item}<p role="alert">{saveError.message}</p>{/if}
+              <small role="status">{saving ? 'Saving…' : locked ? 'Editing available after generation or replay.' : ''}</small>
             </div>
             <dl>
               <dt>Batch</dt><dd>{item.batch}</dd>
@@ -266,6 +290,7 @@
   input, select { min-width: 0; box-sizing: border-box; font: inherit; color: inherit; background: #141619; border: 1px solid #48515c; border-radius: .5rem; padding: .6rem }
   input { flex: 1 1 9rem }
   select { flex: 1 1 7rem; max-width: 12rem }
+  .notice { position: sticky; top: 0; z-index: 2; background: #33261d; color: #ffcf89; padding: .65rem }
   .organize { margin-top: 1rem; padding-block: 1rem; border-block: 1px solid #32383f }
   form { margin: .65rem 0 }
   form input { flex-basis: 5rem }
@@ -302,7 +327,7 @@
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
-  dialog nav button:last-child { margin-left: auto }
+  dialog nav > button:last-of-type { margin-left: auto }
   .detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 26%); height: 80dvh }
   section { padding: 0 1rem; overflow: auto }
   h2 { font-size: 1.15rem }

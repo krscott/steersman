@@ -64,7 +64,7 @@ for conflicts before writing.
 Generate runs one batch at a time. You can browse the gallery while waiting.
 Pending tiles at the front of the gallery estimate the batch from a single
 `batch_size` input, including edits. Unknown sizes and counts above 32 use
-one tile. Completed images replace the tiles. Closing the page does not cancel a
+one tile. Completed images appear if they match the active filters. Closing the page does not cancel a
 submission. If the connection drops or saving fails, check ComfyUI history
 and reload the page for saved results before submitting again. Restart to discover partial batches.
 

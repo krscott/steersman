@@ -332,7 +332,7 @@ def _update_metadata(directory: Path, path: Path, edit: Metadata) -> str:
         output.update(tags=edit.tags, favorite=edit.favorite)
         updated = json.dumps(graph, indent=2, allow_nan=False).encode()
         parse_companion(updated)
-    except (ValueError, RecursionError, OverflowError):
+    except (ValueError, RecursionError, ArithmeticError):
         raise HTTPException(
             409, "Cannot safely rewrite this companion. Check its JSON."
         ) from None
@@ -345,6 +345,8 @@ def _update_metadata(directory: Path, path: Path, edit: Metadata) -> str:
                 temp = Path(stream.name)
                 cleanup.callback(temp.unlink, missing_ok=True)
                 stream.write(updated)
+                stream.flush()
+                os.fsync(stream.fileno())
             temp.chmod(target.stat().st_mode & 0o777)
             _read_companion(directory, path, digest)
             temp.replace(target)
@@ -378,7 +380,6 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
     sources: dict[str, tuple[Path, GalleryImage]] = {}
-    missing: dict[str, str] = {}
 
     def register(path: Path | None) -> str | None:
         if path is None:
@@ -414,13 +415,11 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
         )
         sources[source] = path, item
         if not entry.present:
-            token = secrets.token_hex(16)
-            item.replay = f"/api/replay/{token}"
-            missing[token] = source
+            item.replay = f"/api/replay/{source}"
         return item
 
-    images = [
-        gallery_image(path, entry)
+    order = [
+        gallery_image(path, entry).source
         for path, entry in sorted(discover(directory).items())
         if path.suffix.lower() in IMAGE_SUFFIXES
     ]
@@ -595,16 +594,15 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             updated = item.model_copy(
                 update=dict(tags=edit.tags, favorite=edit.favorite, revision=revision)
             )
-            images[images.index(item)] = updated
             sources[source] = path, updated
             return updated
 
     @app.post("/api/replay/{token}")
     def replay(request: Request, token: str) -> GalleryImage:
         with reserve(request, "replay"):
-            if token not in missing:
+            if token not in sources or not sources[token][1].replay:
                 raise HTTPException(409, "Replay unavailable. Reload the gallery.")
-            path, item = sources[missing[token]]
+            path, item = sources[token]
             digest = bytes.fromhex(item.revision)
             record = parse_companion(_check_target(directory, path, digest))
             prompt = record.extra.steersman_output.model_dump()["prompt"]
@@ -640,9 +638,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                     else None
                 )
                 restored.replay = None
-                images[images.index(item)] = restored
                 sources[item.source] = path, restored
-                del missing[token]
                 return restored
 
     def edited(job: Job) -> tuple[Export, Output]:
@@ -691,13 +687,14 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 paths = save_batch(directory, submission, resolved.workflow, output)
                 entries = discover(directory, batch=paths[0].parent)
                 results = [gallery_image(path, entries[path]) for path in paths]
-                images[:0] = results
+                order[:0] = [item.source for item in results]
                 return results
 
     @app.get("/api/project")
     def project() -> Project:
         return Project(
-            name=_label(Path(directory.name or directory.anchor)), images=images
+            name=_label(Path(directory.name or directory.anchor)),
+            images=[sources[source][1] for source in order.copy()],
         )
 
     @app.get("/api/images/{token}")
