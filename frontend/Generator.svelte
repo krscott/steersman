@@ -1,6 +1,7 @@
 <script module lang="ts">
   export type GalleryImage = {
     source: string
+    revision: string
     name: string
     original: string | null
     preview: string | null
