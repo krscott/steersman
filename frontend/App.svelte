@@ -54,7 +54,7 @@
   }
 
   async function remove(approval?: Deletion) {
-    if (locked || busy || !selected.length) return
+    if (locked || !selected.length) return
     deleting = true
     noticeText = ''
     try {
@@ -72,6 +72,7 @@
         noticeText = typeof result.detail === 'string' ? result.detail : 'Check the selection and try again.'
       } else if (!approval) {
         deletion = result
+        deleting = false
         await tick()
         confirmation?.showModal()
       } else {
@@ -82,6 +83,7 @@
         if (failure && selected.includes(failure.item)) failure = undefined
         selecting = false
         selected = []
+        deleting = false
         await tick()
         focusResult(Math.max(0, position))
       }
@@ -272,7 +274,7 @@
         selected = []
       }}>{selecting ? 'Cancel selection' : 'Select'}</button>
       {#if selecting}
-        <button class="danger" disabled={locked || busy || !selected.length} onclick={() => remove()}>
+        <button class="danger" aria-disabled={locked || !selected.length} onclick={() => remove()}>
           Review deletion ({selected.length}){hidden ? ` · ${hidden} hidden` : ''}
         </button>
       {/if}

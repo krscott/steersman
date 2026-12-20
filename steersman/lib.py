@@ -865,7 +865,7 @@ def create_app(
             except (KeyError, OSError, ValueError):
                 raise HTTPException(
                     409,
-                    "Selection or dependencies changed or unavailable. Restart to rescan and review again.",
+                    "Cannot verify deletion. Check permissions and hard links, then restart to rescan and review dependencies.",
                 ) from None
 
             try:

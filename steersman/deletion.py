@@ -93,6 +93,7 @@ def review(root: Path, targets: list[Target]) -> Review:
             consumers.setdefault(local, set()).add(path)
 
     selected = {target.path for target in targets}
+    identities: set[tuple[int, int]] = set()
     outputs: list[Removal] = []
     for target in targets:
         if index[target.path].companion_digest.hex() != target.revision:
@@ -100,8 +101,17 @@ def review(root: Path, targets: list[Target]) -> Review:
         files = target.files()
         for path, expected in files.items():
             check(path, expected)
+            if expected is None:
+                continue
+            if not os.access(path.parent, os.W_OK | os.X_OK):
+                raise PermissionError
+            identity = expected.st_dev, expected.st_ino
+            if identity in identities:
+                # Unlinking one hard link changes the ctime of the others.
+                raise ValueError
+            identities.add(identity)
         seen: set[Path] = set()
-        pending = [target.path]
+        pending = list(files)
         while pending:
             for consumer in consumers.get(pending.pop(), ()):
                 if consumer not in seen:

@@ -311,6 +311,8 @@ def test_gallery_metadata(
         "symlink",
         "directory",
         "dependency",
+        "permissions",
+        "hardlinks",
         "missing",
     ],
 )
@@ -325,6 +327,8 @@ def test_delete(
     preview = discover(tmp_path)[original].preview
     assert preview
     missing.unlink()
+    if change == "hardlinks":
+        missing.hardlink_to(original)
     unrelated = tmp_path / "input.png"
     unrelated.write_bytes(original.read_bytes())
 
@@ -338,6 +342,7 @@ def test_delete(
     consumer("child.json", "album/tree.2.png")
     consumer("grandchild.json", "child.png")
     consumer("other.json", "../album/tree.2.png")
+    consumer("thumb.json", str(preview.relative_to(tmp_path)))
     origin = "http://127.0.0.1"
 
     async def check() -> None:
@@ -356,10 +361,19 @@ def test_delete(
                 assert (
                     await app.post(url, json=dict(selected=selected * 2))
                 ).status_code == 409
-                review = (await app.post(url, json=body)).json()
+                response = await app.post(url, json=body)
+                if change == "hardlinks":
+                    assert response.status_code == 409
+                    assert original.exists() and missing.exists()
+                    return
+                review = response.json()
                 first, second = review["outputs"]
                 assert first["name"] == "a.png" and len(first["files"]) == 2
-                assert second["downstream"] == ["child.png", "grandchild.png"]
+                assert second["downstream"] == [
+                    "child.png",
+                    "grandchild.png",
+                    "thumb.png",
+                ]
                 assert len(second["files"]) == 3
                 assert missing.with_suffix(".json").exists() and original.exists()
                 if change == "media":
@@ -376,11 +390,19 @@ def test_delete(
                     original.parent.symlink_to(moved)
                 elif change == "dependency":
                     consumer("new.json", "a.png")
+                elif change == "permissions":
+                    preview.parent.chmod(0o555)
+                    if os.access(preview.parent, os.W_OK):
+                        pytest.skip("Process can write to read-only directories")
                 elif change == "missing":
                     missing.write_bytes(b"replacement")
-                response = await app.post(
-                    url, json=dict(**body, confirmation=review["confirmation"])
-                )
+                try:
+                    response = await app.post(
+                        url, json=dict(**body, confirmation=review["confirmation"])
+                    )
+                finally:
+                    if change == "permissions":
+                        preview.parent.chmod(0o755)
                 assert unrelated.read_bytes().startswith(b"\x89PNG")
                 remaining = (await app.get("/api/project")).json()["images"]
                 if change != "none":
@@ -400,6 +422,7 @@ def test_delete(
                     "child.png",
                     "grandchild.png",
                     "other.png",
+                    "thumb.png",
                 }
 
     asyncio.run(check())
