@@ -43,7 +43,12 @@ def _revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None
 
 
 def _preview(
-    root: Path, original: Path, output: Output, source: stat_result | None
+    root: Path,
+    original: Path,
+    output: Output,
+    source: stat_result | None,
+    *,
+    read_only: bool,
 ) -> Path | None:
     if original.suffix.lower() not in IMAGE_SUFFIXES:
         return None
@@ -67,6 +72,9 @@ def _preview(
                     raise ValueError(f"Unexpected preview file {path}")
                 try:
                     saved.verify()
+                    if read_only:
+                        with Image.open(path, formats=["PNG"]) as check:
+                            check.load()
                 except (OSError, SyntaxError):
                     _LOG.warning("Damaged preview %s", path)
                 else:
@@ -77,6 +85,8 @@ def _preview(
         version = f"{source.st_mtime_ns}:{source.st_size}:{source.st_ino}"
         if existing and stamp == version:
             return existing
+        if read_only:
+            return None
         with Image.open(original, formats=["PNG", "JPEG", "WEBP", "GIF"]) as image:
             # Pillow’s fast reduction step does not support 16-bit grayscale.
             image.thumbnail(
@@ -106,18 +116,24 @@ def _preview(
     except Exception as error:
         # Image plugins can raise format-specific exceptions for damaged data.
         _LOG.warning("Cannot preview %s: %s", original, error)
-        return existing
+        return None if read_only else existing
 
 
-def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
+def discover(
+    root: Path, *, batch: Path | None = None, read_only: bool = False
+) -> dict[Path, Entry]:
     """Index by expected original path, even when the original is missing."""
     start = batch or root
     if not stat.S_ISDIR(start.lstat().st_mode):
         raise NotADirectoryError(start)
     index: dict[Path, Entry] = {}
-    for directory, dirs, files in start.walk(
-        on_error=lambda error: _LOG.warning("%s", error)
-    ):
+
+    def on_error(error: OSError) -> None:
+        if read_only:
+            raise error
+        _LOG.warning("%s", error)
+
+    for directory, dirs, files in start.walk(on_error=on_error):
         if directory == root and _CACHE in dirs:
             dirs.remove(_CACHE)
         for name in files:
@@ -130,6 +146,8 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
                 data = path.read_bytes()
                 record = parse_companion(data)
             except (OSError, ValueError, RecursionError, OverflowError) as error:
+                if read_only and isinstance(error, OSError):
+                    raise
                 _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
             output = record.extra.steersman_output
@@ -139,12 +157,14 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
                 if source and not stat.S_ISREG(source.st_mode):
                     source = None
             except OSError as error:
+                if read_only:
+                    raise
                 _LOG.warning("Cannot inspect %s: %s", original, error)
                 source = None
             index[original] = Entry(
                 record,
                 hashlib.sha256(data).digest(),
                 source is not None,
-                _preview(root, original, output, source),
+                _preview(root, original, output, source, read_only=read_only),
             )
     return index
