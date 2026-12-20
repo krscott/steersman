@@ -237,7 +237,8 @@
       const focused = document.activeElement
       const position = visible.indexOf(item)
       updateImage(item, result)
-      if (!viewer?.open && selected.length === 1 && selected[0] === item && !visible.includes(item)) {
+      if (position >= 0 && !viewer?.open && selected.length === 1 &&
+          selected[0] === item && !visible.includes(item)) {
         clearSelection()
       }
       await tick()
