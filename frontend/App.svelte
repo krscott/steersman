@@ -77,7 +77,9 @@
     (!query || [item.name, item.batch, item.seed, ...item.models, ...item.tags]
       .some(value => value?.toLowerCase().includes(query)) || item.inputs.toLowerCase().includes(inputQuery))))
 
-  let draft = $state('')
+  let expanded = $state(matchMedia('(min-width: 68rem)').matches)
+  let detailsToggle = $state<HTMLButtonElement>()
+  let favoriteButton = $state<HTMLButtonElement>()
   let saving = $state(false)
   let replaying = $state<GalleryImage>()
   let noticeText = $state('')
@@ -94,6 +96,14 @@
   let confirmation = $state<HTMLDialogElement>()
   const selection = $derived(new Set(selected))
   const hidden = $derived(selected.length - visible.filter(item => selection.has(item)).length)
+
+  const detail = $derived(selected.length === 1 && !hidden ? selected[0] : undefined)
+  let draft = $state('')
+  $effect(() => {
+    // Discard unfinished tags when the inspected image changes.
+    detail
+    draft = ''
+  })
 
   let anchor = $state<GalleryImage>()
 
@@ -226,23 +236,23 @@
         noticeText = `Couldn’t save ${item.name}. ${message}`
         return
       }
-      if (browsing[index] === item && tags.length !== item.tags.length) {
+      const wasDetail = detail === item
+      if (wasDetail && tags.length !== item.tags.length) {
         if (tags.length > item.tags.length) {
           draft = ''
-          if (document.activeElement?.closest('form')) tagInput?.focus()
+          if (document.activeElement?.closest('.organize form')) tagInput?.focus()
         } else if (document.activeElement?.matches('.chip')) {
-          viewer?.querySelector<HTMLButtonElement>('.organize [aria-pressed]')?.focus()
+          favoriteButton?.focus()
         }
       }
       const focused = document.activeElement
       const position = visible.indexOf(item)
       updateImage(item, result)
-      if (position >= 0 && !viewer?.open && selected.length === 1 &&
-          selected[0] === item && !visible.includes(item)) {
+      if (wasDetail && !viewer?.open && !visible.includes(item)) {
         clearSelection()
       }
       await tick()
-      if (focused?.matches('button.tile') && !focused.isConnected && document.activeElement === document.body) {
+      if (focused && focused !== document.body && !focused.isConnected && document.activeElement === document.body) {
         focusResult(position)
       }
     } catch {
@@ -304,6 +314,7 @@
 
   async function replay(item: GalleryImage, accepted: Approval[] = []) {
     if (pending || replaying || !item.replay) return
+    detailsToggle?.focus({preventScroll: true})
     failure = undefined
     review = undefined
     replaying = item
@@ -344,7 +355,6 @@
 
   function select(next: number) {
     if (next < 0 || next >= browsing.length) return
-    draft = ''
     index = next
     pick(browsing[index])
     viewer?.scrollTo(0, 0)
@@ -386,6 +396,7 @@
   <aside>
     <Generator {images} bind:this={generator} bind:busy replaying={!!replaying || saving || deleting} onPending={count => pending = count} onSaved={prepend} />
   </aside>
+  <div class="workspace">
   <div class="gallery">
     <div class="heading">
       <h1>{name}</h1>
@@ -409,14 +420,14 @@
         else selecting = true
       }}>{selecting ? 'Cancel selection' : 'Select'}</button>
       <span role="status">{selected.length} selected · {hidden} hidden</span>
-      <button disabled={deleting || hidden > 0 || selected.length !== 1} onclick={() => show(visible.indexOf(selected[0]))}>Open</button>
+      <button disabled={deleting || !detail} onclick={() => detail && show(visible.indexOf(detail))}>Open</button>
       <button class="danger" aria-disabled={locked || !selected.length} onclick={() => remove(selected)}>Delete</button>
       <button bind:this={trashButton} disabled={deleting} onclick={() => {
         trashError = ''
         trashView?.showModal()
       }}>Trash ({trash.length})</button>
     </div>
-    <p>Tap or double-click to open. Hold to select. In Select mode, use Open or Enter. Delete includes hidden selections. Undo in Trash until the server stops.</p>
+    <p>Tap or double-click to open. Hold to select. Press I on a tile for Details. In Select mode, use Open or Enter. Delete includes hidden selections. Undo in Trash until the server stops.</p>
     <dialog class="delete" bind:this={trashView} aria-label="Trash" oncancel={event => { if (deleting) event.preventDefault() }}>
       <nav><h2>Trash</h2><button disabled={deleting} onclick={() => trashView?.close()}>Close</button></nav>
       <p>Trash empties when the Steersman server stops normally, including Ctrl+C. Closing this tab keeps Trash.</p>
@@ -453,7 +464,10 @@
       {#if noticeText}
         <div class="notice" role="alert">
           {noticeText}
-          <button onclick={() => noticeText = ''}>Dismiss</button>
+          <button onclick={() => {
+            noticeText = ''
+            if (!viewer?.open) detailsToggle?.focus({preventScroll: true})
+          }}>Dismiss</button>
         </div>
       {/if}
     {/snippet}
@@ -472,6 +486,12 @@
         {@const status = tileStatus(item)}
         <button class="tile" aria-pressed={selection.has(item)} aria-disabled={deleting}
           onkeydown={event => {
+            if (event.key.toLowerCase() === 'i' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing && !deleting) {
+              pick(item)
+              expanded = true
+              detailsToggle?.focus()
+              return
+            }
             if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
             if (event.repeat) return
@@ -510,21 +530,35 @@
         <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
         <small aria-live="polite">{index + 1} / {browsing.length}</small>
         <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
+        <small>Undo in Trash until the server stops.</small>
         <button class="danger" aria-disabled={locked} onclick={() => remove([browsing[index]])}>Delete</button>
         <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
+        <small class="filename" aria-live="polite">{browsing[index]?.name}</small>
         {@render notice()}
       </nav>
       {#if browsing.length}{#key browsing[index]}
         {@const item = browsing[index]}
         <div class="detail">
           <Picture {...item} full />
-          <section>
+        </div>
+      {/key}{/if}
+    </dialog>
+  {:else}
+    <h2>No tracked images</h2>
+    <p>Open a project with Steersman companion files for PNG, JPEG, GIF or WebP images.</p>
+  {/if}
+  </div>
+  <aside tabindex="-1" class="details" aria-label="Image details" class:expanded>
+    <button class="toggle" bind:this={detailsToggle} aria-expanded={expanded} aria-controls="inspector" onclick={() => expanded = !expanded}>
+      Details {expanded ? '−' : '+'}
+    </button>
+    <div id="inspector" hidden={!expanded}>
+      {#if detail}
+        {#key detail}
+          {@const item = detail}
+          <section tabindex="-1">
             <h2>{item.name}</h2>
-            <small>Undo in Trash until the Steersman server stops.</small>
-            <button disabled={busy || locked} onclick={() => {
-              viewer?.close()
-              generator?.copyFrom(item)
-            }}>Copy to Generator</button>
+            <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
               <p>Replay runs whole batches to restore this image and missing source originals. Results may differ. Only replay trusted companions.</p>
@@ -543,7 +577,7 @@
                     {/if}
                   {/each}
                 </div>
-                <button onclick={() => review = undefined}>Cancel</button>
+                <button onclick={() => { detailsToggle?.focus({preventScroll: true}); review = undefined }}>Cancel</button>
                 <button class="replay" disabled={busy || locked} onclick={() => replay(item, [...request.accepted, ...request.pending])}>
                   {changed ? 'Use changed source' : 'Approve and replay'}
                 </button>
@@ -559,7 +593,7 @@
               <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
             {/if}
             <div class="organize">
-              <button aria-pressed={item.favorite} aria-disabled={locked}
+              <button bind:this={favoriteButton} aria-pressed={item.favorite} aria-disabled={locked}
                 onclick={() => save(item, !item.favorite, item.tags)}>★ Favorite</button>
               <form onsubmit={event => {
                 event.preventDefault()
@@ -582,13 +616,14 @@
               <dt>Resolved inputs</dt><dd><code>{item.inputs}</code></dd>
             </dl>
           </section>
-        </div>
-      {/key}{/if}
-    </dialog>
-  {:else}
-    <h2>No tracked images</h2>
-    <p>Open a project with Steersman companion files for PNG, JPEG, GIF or WebP images.</p>
-  {/if}
+        {/key}
+      {:else if hidden}
+        <p>Selection includes hidden images. Clear filters or select one visible image.</p>
+      {:else}
+        <p>{selected.length ? 'Select only one image to see its details.' : 'Select an image to see its details.'}</p>
+      {/if}
+    </div>
+  </aside>
   </div>
 </div>
 {:catch}
@@ -609,7 +644,7 @@
   header { padding: 1rem 1.6rem; border-bottom: 1px solid #32383f; font-weight: 700 }
   .studio { display: grid; grid-template-columns: clamp(19rem, 28vw, 25rem) minmax(0,1fr) }
   aside, .gallery { min-width: 0; padding: 1.5rem }
-  aside { background: #1d2025; border-right: 1px solid #32383f; min-height: calc(100dvh - 6.3rem) }
+  .studio > aside { background: #1d2025; border-right: 1px solid #32383f; min-height: calc(100dvh - 6.3rem) }
   .heading { display: flex; gap: 1rem; justify-content: space-between; align-items: center; margin-bottom: 1.25rem }
   .heading p { flex: none; font-size: .85rem; margin: 0 }
   .heading h1 { font-size: 1.1rem; margin: 0 }
@@ -665,17 +700,33 @@
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
   dialog nav > button:last-of-type { margin-left: auto }
-  .detail { display: grid; grid-template-columns: minmax(0, 1fr) minmax(16rem, 26%); height: 80dvh }
-  section { padding: 0 1rem; overflow: auto }
+  .filename { flex-basis: 100%; max-height: 4.5em; overflow: auto; white-space: pre-wrap }
+  .detail { display: grid; height: 80dvh }
+  .workspace { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0 }
+  .details { position: sticky; top: 0; align-self: start; background: #1d2025; padding: .5rem; border-left: 1px solid #32383f }
+  .details.expanded { width: clamp(17rem, 24vw, 24rem); height: 100dvh; box-sizing: border-box; display: flex; flex-direction: column }
+  .toggle { width: 100%; color: #93dbcc; font-weight: 600 }
+  #inspector { min-height: 0 }
+  #inspector:not([hidden]) { display: grid; grid-template-rows: minmax(0,1fr); flex: 1 }
+  section, #inspector > p { overflow: auto; padding: .5rem }
+  @media (width < 68rem) {
+    :global(html):not(:has(.details:focus-within)) { scroll-padding-bottom: 4rem }
+    :global(html):has(.details.expanded:not(:focus-within)) { scroll-padding-bottom: 45dvh }
+    .gallery > .notice { position: fixed; inset: 0 0 auto; max-height: 30dvh; overflow: auto }
+    .workspace { display: flex; flex-direction: column }
+    .gallery { flex: 1 }
+    .details, .details.expanded { align-self: stretch; top: auto; bottom: 0; width: auto; border: 0; border-top: 1px solid #32383f }
+    .details.expanded { height: 45dvh }
+  }
   h2 { font-size: 1.15rem }
   dd { margin: .2rem 0 1rem }
   code { white-space: pre-wrap }
   @media (max-width: 48rem) {
     .studio { display: block }
     aside, .gallery { padding: 1rem }
-    aside { min-height: 0; border: 0; border-bottom: 1px solid #32383f }
+    .studio > aside { min-height: 0; border: 0; border-bottom: 1px solid #32383f }
     .grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,9rem),1fr)); gap: .65rem }
-    .detail { grid-template-columns: 100%; grid-template-rows: 48dvh auto; height: auto }
+    .detail { height: 70dvh }
     dialog nav { font-size: .85rem; gap: .25rem; padding: .4rem }
     nav button { padding: .7rem .4rem }
   }
