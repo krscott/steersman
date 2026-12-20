@@ -101,9 +101,9 @@ def read_image(path: Path) -> Source:
     try:
         with ExitStack() as stack:
             parent = None
-            for part in path.parents[::-1]:
+            for part in path.parts[:-1]:
                 parent = os.open(
-                    part.name or part.anchor,
+                    part,
                     getattr(os, "O_PATH", 0) | os.O_DIRECTORY | os.O_NOFOLLOW,
                     dir_fd=parent,
                 )

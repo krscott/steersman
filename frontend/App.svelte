@@ -115,6 +115,11 @@
   type Approval = {consumer: string, field: string, path: string, expected: string, actual: string | null, restore: boolean}
   let review = $state<{item: GalleryImage, accepted: Approval[], pending: Approval[]}>()
 
+  function quoted(value: string) {
+    return JSON.stringify(value).replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+      char => '\\u{' + char.codePointAt(0)!.toString(16) + '}')
+  }
+
   async function replay(item: GalleryImage, accepted: Approval[] = []) {
     if (pending || replaying || !item.replay) return
     failure = undefined
@@ -269,7 +274,7 @@
                   <strong>{changed ? 'Source bytes have changed' : 'Review source images'}</strong>
                   <p>ComfyUI will receive entire files, including metadata. Only approve paths you trust.</p>
                   {#each request.pending as input}
-                    <p>{input.restore ? 'Restore and upload' : 'Upload'} <code>{JSON.stringify(input.path)}</code> for {input.field} in <code>{JSON.stringify(input.consumer)}</code></p>
+                    <p>{input.restore ? 'Restore and upload' : 'Upload'} <code dir="ltr">{quoted(input.path)}</code> for <code dir="ltr">{quoted(input.field)}</code> in <code dir="ltr">{quoted(input.consumer)}</code></p>
                     {#if input.actual}
                       <span>Recorded SHA-256</span><br/><code>{input.expected}</code><br/>
                       <span>Current SHA-256</span><br/><code>{input.actual}</code>
