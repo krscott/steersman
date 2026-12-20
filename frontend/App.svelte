@@ -286,7 +286,7 @@
         <h2 id="delete-title">Permanently delete {approval.outputs.length} {approval.outputs.length === 1 ? 'output' : 'outputs'}?</h2>
         <p>Only the listed files will be deleted, including generation history. You can’t undo this.</p>
         {#if selected.some(item => generator?.usesSource(item))}
-          <strong>Generator uses a selected output. After deletion, you can’t generate or save from the current form. Cancel to save your edits first.</strong>
+          <strong>Generator uses a selected output. After deletion, you can’t generate or save from the current form. Cancel if you still need to use this form.</strong>
         {/if}
         {#each approval.outputs as output}
           <h3>{quoted(output.name)}{output.files.includes(output.name) ? '' : ' · Original missing'}</h3>
@@ -325,8 +325,8 @@
         {@const status = tileStatus(item)}
         <button class="tile" aria-pressed={selecting ? selected.includes(item) : undefined}
           disabled={deleting} onclick={() => selecting ? toggle(item) : show(i)}>
-          {#if selecting}<span>{selected.includes(item) ? '✓ Selected' : 'Select'}</span>{/if}
           <Picture {...item} />
+          {#if selecting}<span>{selected.includes(item) ? '✓ Selected' : 'Select'}</span>{/if}
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
           {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
           {#if status}

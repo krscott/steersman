@@ -183,7 +183,7 @@
   </div>
   {#if workflow}
     {#if deleted}
-      <p role="alert">The copied output was deleted. Choose a workflow or copy another image to continue.</p>
+      <p role="alert">The copied output was deleted. Copy another image, or use Refresh to discard edits and choose a saved workflow.</p>
     {:else if copied}
       <p>Copied from {copied}. Generate creates a new batch.</p>
     {/if}

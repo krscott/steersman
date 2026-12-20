@@ -406,7 +406,7 @@ batch and leaves completed pairs with their original indices and batch size.
 
 Each original has a unique stem within its directory. For example, the
 authoritative record for `forest.2.png` is `forest.2.json`. Keep the JSON
-even when removing the original. The document itself is an editable ComfyUI
+when removing an original you want to Replay. The document is an editable ComfyUI
 workflow (0.4 or 1). Save the resolved graph, including any form in
 `extra.steersman`. The codec preserves extension data without interpreting it.
 
