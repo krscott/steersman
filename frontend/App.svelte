@@ -187,6 +187,11 @@
         confirmation?.close()
         noticeText = typeof result.detail === 'string' ? result.detail : 'Check the selection and try again.'
       } else if (!Array.isArray(result)) {
+        // A later fullscreen transition would cover the modal warning.
+        if (viewer?.open) {
+          await enteringFullscreen
+          if (!viewer.open) return
+        }
         deletion = {...result, items}
         deleting = false
         await tick()
@@ -357,10 +362,10 @@
   }
 
   function select(next: number) {
+    revealControls()
     if (next < 0 || next >= browsing.length) return
     index = next
     pick(browsing[index])
-    revealControls()
   }
 
   let controls = $state(false)
@@ -369,8 +374,13 @@
   function revealControls() {
     controls = true
     window.clearTimeout(hideControls)
-    hideControls = window.setTimeout(() => controls = false, 2400)
+    hideControls = window.setTimeout(() => {
+      controls = false
+      if (viewer?.querySelector('nav :focus:not(:focus-visible)')) viewer.focus()
+    }, 2400)
   }
+
+  let enteringFullscreen: Promise<void> | undefined
 
   function fullscreen(stage: HTMLElement) {
     // A dialog cannot itself enter fullscreen. Removing its stage also exits
@@ -381,12 +391,17 @@
         viewer?.close()
       }
     }
+    // Touch browsers can retarget a click after pointerup. Keep hidden
+    // buttons out of hit testing until the click has a target.
+    stage.addEventListener('click', revealControls)
     stage.addEventListener('fullscreenchange', changed)
     if (document.fullscreenEnabled) {
       // The modal already fills the viewport if the request is denied.
-      void stage.requestFullscreen().catch(() => {})
+      enteringFullscreen = stage.requestFullscreen().catch(() => {})
     }
     return {destroy() {
+      enteringFullscreen = undefined
+      stage.removeEventListener('click', revealControls)
       stage.removeEventListener('fullscreenchange', changed)
       window.clearTimeout(hideControls)
     }}
@@ -396,7 +411,6 @@
     if (deleting || !visible[i]) return
     browsing = visible
     viewer?.showModal()
-    viewer?.focus()
     select(i)
   }
 
@@ -558,7 +572,7 @@
         </button>
       {/each}
     </div>
-    <dialog onpointermove={revealControls} onpointerup={revealControls} class="viewer" bind:this={viewer} aria-label="Image viewer"
+    <dialog onpointermove={event => { if (event.pointerType === 'mouse') revealControls() }} class="viewer" bind:this={viewer} aria-label="Image viewer"
       onclose={() => { if (!viewer?.open) closeViewer() }}
       oncancel={event => { if (deleting) event.preventDefault() }}>
       {#if browsing.length}
@@ -570,10 +584,11 @@
             <button aria-label="Previous" aria-disabled={index === 0} onclick={() => select(index - 1)}>←</button>
             <small aria-live="polite">{index + 1} / {browsing.length}</small>
             <button aria-label="Next" aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>→</button>
-            <button class="danger" aria-disabled={locked} title="Undo in Trash until the server stops."
+            <button class="danger" aria-disabled={locked}
               onclick={() => remove([browsing[index]])}>Delete</button>
             <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
             <small class="filename" aria-live="polite">{browsing[index].name}</small>
+            <small>Undo in Trash until the server stops.</small>
           </nav>
           {@render notice()}
         </div>
@@ -735,16 +750,15 @@
   .delete h3 { white-space: pre-wrap }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
-  dialog nav > button:last-of-type { margin-left: auto }
+  .delete nav > button:last-of-type { margin-left: auto }
   .filename { flex-basis: 100%; max-height: 4.5em; overflow: auto; white-space: pre-wrap }
   :global(html):has(.viewer[open]) { overflow: hidden; scrollbar-gutter: auto }
   .viewer { position: fixed; inset: 0; margin: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; background: black; border-radius: 0; overflow: hidden }
   .stage { position: absolute; inset: 0; background: black }
-  .stage nav { position: absolute; inset: 0 0 auto; background: linear-gradient(#000c, transparent); opacity: 0; pointer-events: none }
-  .stage nav.controls, .stage nav:has(:focus-visible) { opacity: 1; pointer-events: auto }
+  .stage nav { position: absolute; inset: 0 0 auto; background: #000b; opacity: 0; pointer-events: none }
+  .stage nav.controls, .stage nav:focus-within { opacity: 1; pointer-events: auto }
   .stage button { min-width: 44px; min-height: 44px }
   .stage .danger { margin-left: auto }
-  .stage nav > button:last-of-type { margin-left: 0 }
   .stage .notice { position: absolute; inset: auto 0 0; max-height: 45%; overflow: auto }
   @media (hover: hover) {
     .stage nav:hover { opacity: 1; pointer-events: auto }
