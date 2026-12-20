@@ -109,17 +109,30 @@
     return item.changed ? badges.changed : null
   }
 
-  async function replay(item: GalleryImage) {
+  type Approval = {consumer: string, field: string, path: string, expected: string, actual: string | null, restore: boolean}
+  let review = $state<{item: GalleryImage, accepted: Approval[], pending: Approval[]}>()
+
+  async function replay(item: GalleryImage, accepted: Approval[] = []) {
     if (pending || replaying || !item.replay) return
     failure = undefined
+    review = undefined
     replaying = item
     try {
       const response = await fetch(item.replay, {
-        method: 'POST', redirect: 'error', headers: {'X-Steersman': 'replay'}
+        method: 'POST', redirect: 'error', headers: {'X-Steersman': 'replay', 'Content-Type': 'application/json'},
+        body: JSON.stringify(accepted)
       })
       const result = await response.json()
       if (response.ok) Object.assign(item, result)
+      else if (response.status === 428) review = {item, accepted, pending: result.detail}
       else failure = {item, message: result.detail}
+      // Upstream restores survive a later warning or failure.
+      const snapshot = await (await fetch('/api/project', {cache: 'no-store'})).json()
+      const current = new Map(images.map(image => [image.source, image]))
+      for (const updated of snapshot.images) {
+        const image = current.get(updated.source)
+        if (image) Object.assign(image, updated)
+      }
     } catch {
       failure = {item, message: 'Connection lost. Check ComfyUI history and reload the gallery before replaying again.'}
     } finally {
@@ -134,6 +147,7 @@
   function select(next: number) {
     if (next < 0 || next >= browsing.length) return
     draft = ''
+    review = undefined
     index = next
     viewer?.scrollTo(0, 0)
   }
@@ -236,11 +250,31 @@
             }}>Copy to Generator</button>
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
-              <p>Replay runs the saved prompt for the whole batch and restores only this image. Results may differ. Only replay trusted companions.</p>
+              <p>Replay runs whole batches to restore this image and missing source originals. Results may differ. Only replay trusted companions.</p>
               {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
+              {#if review?.item === item}
+                {@const request = review}
+                {@const changed = request.pending.some(input => input.actual)}
+                <div class="review" role="alert">
+                  <strong>{changed ? 'Source bytes have changed' : 'Review source images'}</strong>
+                  <p>ComfyUI will receive entire files, including metadata. Only approve paths you trust.</p>
+                  {#each request.pending as input}
+                    <p>{input.restore ? 'Restore and upload' : 'Upload'} <code>{JSON.stringify(input.path)}</code> for {input.field} in <code>{JSON.stringify(input.consumer)}</code></p>
+                    {#if input.actual}
+                      <span>Recorded SHA-256</span><br/><code>{input.expected}</code><br/>
+                      <span>Current SHA-256</span><br/><code>{input.actual}</code>
+                    {/if}
+                  {/each}
+                </div>
+                <button onclick={() => review = undefined}>Cancel</button>
+                <button class="replay" disabled={busy || locked} onclick={() => replay(item, [...request.accepted, ...request.pending])}>
+                  {changed ? 'Use changed source' : 'Approve and replay'}
+                </button>
+              {:else}
               <button class="replay" disabled={busy || !!replaying || saving} onclick={() => replay(item)}>
                 {replaying === item ? 'Replaying…' : 'Replay to restore original'}
               </button>
+              {/if}
               {#if failure?.item === item}<p role="alert">{failure.message}</p>{/if}
             {:else if item.changed === null}
               <span role="status">Restored by batch position. File contents could not be verified.</span>
@@ -330,6 +364,7 @@
   bdi:last-child { flex: none; max-width: 100% }
   :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
+  .review { padding: .75rem; margin-block: .75rem; background: #33261d; border-radius: .5rem; font-size: .9rem }
   button.replay { background: #93dbcc; color: #101214; font-weight: 600 }
   button.replay:hover { background: #afeede }
   button:disabled { opacity: .65; cursor: wait }

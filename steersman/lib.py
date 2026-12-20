@@ -28,6 +28,7 @@ from steersman.comfyui import (
     Submission,
 )
 from steersman.companion import (
+    Companion,
     Output,
     SourceMedia,
     Text,
@@ -46,6 +47,7 @@ from steersman.generation import (
     upload,
 )
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
+from steersman.replay import Approval, authorized_image, plan
 
 STATIC = Path(__file__).with_name("static")
 
@@ -616,49 +618,104 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             sources[source] = path, updated
             return updated
 
+    def restore(path: Path, item: GalleryImage, record: Companion) -> GalleryImage:
+        digest = bytes.fromhex(item.revision)
+        _check_target(directory, path, digest)
+        prompt = record.extra.steersman_output.model_dump()["prompt"]
+        with submit(prompt, replay=True) as submission:
+            identity = record.extra.steersman_result
+            data = replay_image(submission, record.extra.steersman_output, identity)
+            _check_target(directory, path, digest)
+            try:
+                # Use the same umask as Generate. Publish only after close, without replacement.
+                temp = path.with_name(f".steersman-{secrets.token_hex(16)}.tmp")
+                with ExitStack() as cleanup:
+                    with temp.open("xb") as stream:
+                        cleanup.callback(temp.unlink)
+                        stream.write(data)
+                    _check_target(directory, path, digest)
+                    os.link(temp, path)
+            except OSError:
+                raise HTTPException(
+                    409,
+                    "Couldn’t restore the original. Check for an existing file, disk space and write permissions. Restart to rescan.",
+                ) from None
+            restored = item.model_copy()
+            restored.original = register(path)
+            if not restored.original:
+                raise HTTPException(
+                    409,
+                    "Restored file unavailable. Check the project and restart to rescan.",
+                )
+            restored.preview = None
+            restored.changed = (
+                identity.sha256 != hashlib.sha256(data).hexdigest()
+                if identity
+                else None
+            )
+            restored.replay = None
+            sources[item.source] = path, restored
+            return restored
+
     @app.post("/api/replay/{token}")
-    def replay(request: Request, token: str) -> GalleryImage:
+    def replay(
+        request: Request, token: str, approvals: list[Approval] | None = None
+    ) -> GalleryImage:
         with reserve(request, "replay"):
             if token not in sources or not sources[token][1].replay:
                 raise HTTPException(409, "Replay unavailable. Reload the gallery.")
-            path, item = sources[token]
-            digest = bytes.fromhex(item.revision)
-            record = parse_companion(_check_target(directory, path, digest))
-            prompt = record.extra.steersman_output.model_dump()["prompt"]
-            with submit(prompt, replay=True) as submission:
-                identity = record.extra.steersman_result
-                data = replay_image(submission, record.extra.steersman_output, identity)
-                _check_target(directory, path, digest)
-                try:
-                    # Use the same umask as Generate. Publish only after close, without replacement.
-                    temp = path.with_name(f".steersman-{secrets.token_hex(16)}.tmp")
-                    with ExitStack() as cleanup:
-                        with temp.open("xb") as stream:
-                            cleanup.callback(temp.unlink)
-                            stream.write(data)
-                        _check_target(directory, path, digest)
-                        os.link(temp, path)
-                except OSError:
-                    raise HTTPException(
-                        409,
-                        "Couldn’t restore the original. Check for an existing file, disk space and write permissions. Restart to rescan.",
-                    ) from None
-                restored = item.model_copy()
-                restored.original = register(path)
-                if not restored.original:
-                    raise HTTPException(
-                        409,
-                        "Restored file unavailable. Check the project and restart to rescan.",
+            target = sources[token][0]
+            gallery = {path: item for path, item in sources.values()}
+
+            def load(path: Path) -> Companion:
+                return parse_companion(
+                    _check_target(
+                        directory, path, bytes.fromhex(gallery[path].revision)
                     )
-                restored.preview = None
-                restored.changed = (
-                    identity.sha256 != hashlib.sha256(data).hexdigest()
-                    if identity
-                    else None
                 )
-                restored.replay = None
-                sources[item.source] = path, restored
-                return restored
+
+            steps = plan(target, load, set(gallery))
+            accepted = set(approvals or [])
+            accepted.update(
+                a.model_copy(update=dict(restore=False))
+                for a in list(accepted)
+                if a.restore
+            )
+            pending = [
+                a
+                for step in steps.values()
+                for a in step.inputs.values()
+                if a not in accepted
+            ]
+            if pending:
+                raise HTTPException(428, [a.model_dump() for a in pending])
+
+            # Check existing inputs before starting any jobs. Recheck the bytes
+            # used for upload after upstream execution or a filesystem edit.
+            if len(steps) > 1:
+                for step in steps.values():
+                    for approval in step.inputs.values():
+                        if not approval.restore:
+                            authorized_image(approval, accepted)
+            for path, step in steps.items():
+                output = step.record.extra.steersman_output
+                selected = {
+                    node: authorized_image(a, accepted)
+                    for node, a in step.inputs.items()
+                }
+                for node, source in selected.items():
+                    try:
+                        client.upload_image(source.name, source.data)
+                    except (ValueError, httpx.HTTPError):
+                        raise HTTPException(
+                            502,
+                            f"Could not confirm upload of {step.inputs[node].path}. Check ComfyUI inputs and connection.",
+                        ) from None
+                    output.prompt[node].inputs["image"] = source.name
+                restored = restore(path, gallery[path], step.record)
+                if path == target:
+                    return restored
+            raise AssertionError("Replay plan missing target")
 
     def edited(job: Job) -> tuple[Export, Output]:
         try:

@@ -85,8 +85,7 @@ remote name even when a local image is selected.
 Python callers can pass `sources={"photo": Path("input.png")}` to
 `generate` to reference a file in place. Each companion records the path
 relative to its directory (absolute across drives) and SHA-256 by field key
-in `extra.steersman_output.sources`. These paths are descriptive only.
-Replay still needs the recorded files on ComfyUI.
+in `extra.steersman_output.sources`. Replay resolves relative paths from each companion.
 
 ## Replay
 
@@ -95,15 +94,23 @@ trusted projects. ComfyUI executes the companion’s saved API prompt, including
 custom nodes, even if the saved workflow is gone. Make sure the referenced
 models, nodes and input files are available. Replay never installs workflows
 or dependencies. It shares the Generator queue and runs the whole batch,
-saving only the selected image at its original path. The project filesystem
+saving only the selected image and missing source originals at their recorded
+project paths. The project filesystem
 must support hard links for atomic restoration without overwriting files.
+
+Review the listed paths before approving uploads. ComfyUI receives the whole
+image, including metadata. Replay follows missing originals through project
+companions and stops on cycles. For other missing files, restore them manually.
+Source paths must lead to regular images without symlinks. If an input’s SHA-256
+differs, including after regeneration, approve the changed file or cancel.
+Completed restores remain available if you cancel or a later step fails.
 
 Results can differ even with the same seed. Replay checks the batch size
 and image format. New companions also store the output node, zero-based
 position within that node and original file SHA-256 in `extra.steersman_result`.
 Replay rejects a changed position and reports differing bytes in the current
 session. Older companions rely on batch order alone. Changes to models or
-input files under the same names cannot be detected directly.
+untracked ComfyUI inputs under the same names cannot be detected directly.
 
 ## ComfyUI client
 
