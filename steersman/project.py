@@ -5,9 +5,10 @@ import json
 import logging
 import stat
 from dataclasses import dataclass
-from os import stat_result
+from os import fstat, stat_result
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Literal
 
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
@@ -16,6 +17,7 @@ from steersman.companion import Companion, Output, decode_json, validate_compani
 
 _LOG = logging.getLogger(__name__)
 _CACHE = ".steersman-previews"
+TRASH = ".steersman-trash"
 _SIZE = 512
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
@@ -23,9 +25,18 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 @dataclass(frozen=True)
 class Entry:
     companion: Companion
+    metadata: stat_result
     companion_digest: bytes
-    present: bool
-    preview: Path | None
+    original: stat_result | None
+    cached: tuple[Path, stat_result] | None
+
+    @property
+    def present(self) -> bool:
+        return self.original is not None
+
+    @property
+    def preview(self) -> Path | None:
+        return self.cached[0] if self.cached else None
 
 
 def _stat(path: Path) -> stat_result | None:
@@ -49,7 +60,7 @@ def _preview(
     source: stat_result | None,
     *,
     read_only: bool,
-) -> Path | None:
+) -> tuple[Path, stat_result] | None:
     if original.suffix.lower() not in IMAGE_SUFFIXES:
         return None
     cache = root / _CACHE
@@ -78,7 +89,7 @@ def _preview(
                 except (OSError, SyntaxError):
                     _LOG.warning("Damaged preview %s", path)
                 else:
-                    existing = path
+                    existing = path, cached
                     stamp = saved.info.get("source")
         if source is None:
             return existing
@@ -112,7 +123,7 @@ def _preview(
             if revision(_stat(path)) != revision(cached):
                 raise ValueError(f"Preview changed during scan: {path}")
             Path(temp.name).replace(path)
-        return path
+            return path, fstat(temp.fileno())
     except Exception as error:
         # Image plugins can raise format-specific exceptions for damaged data.
         _LOG.warning("Cannot preview %s: %s", original, error)
@@ -120,9 +131,13 @@ def _preview(
 
 
 def discover(
-    root: Path, *, batch: Path | None = None, read_only: bool = False
+    root: Path,
+    *,
+    batch: Path | None = None,
+    mode: Literal["gallery", "gc", "dependencies"] = "gallery",
 ) -> dict[Path, Entry]:
     """Index by expected original path, even when the original is missing."""
+    read_only = mode != "gallery"
     start = batch or root
     if not stat.S_ISDIR(start.lstat().st_mode):
         raise NotADirectoryError(start)
@@ -133,9 +148,11 @@ def discover(
             raise error
         _LOG.warning("%s", error)
 
+    reserved = {_CACHE, TRASH}
+    if reserved.intersection(start.parts):
+        raise ValueError("Choose a project outside Trash and preview directories")
     for directory, dirs, files in start.walk(on_error=on_error):
-        if directory == root and _CACHE in dirs:
-            dirs.remove(_CACHE)
+        dirs[:] = [name for name in dirs if name not in reserved]
         for name in files:
             path = directory / name
             if path.suffix != ".json":
@@ -159,7 +176,7 @@ def discover(
                     raise
                 if read_only:
                     raise ValueError(
-                        f"Cannot verify dependencies. Check malformed companion {path}"
+                        f"Cannot verify dependencies. Check invalid or nonregular JSON {str(path.relative_to(root))!r}."
                     ) from error
                 _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
@@ -176,8 +193,13 @@ def discover(
                 source = None
             index[original] = Entry(
                 record,
+                metadata,
                 hashlib.sha256(data).digest(),
-                source is not None,
-                _preview(root, original, output, source, read_only=read_only),
+                source,
+                (
+                    None
+                    if mode == "dependencies"
+                    else _preview(root, original, output, source, read_only=read_only)
+                ),
             )
     return index

@@ -3,12 +3,56 @@
   import Generator, { type GalleryImage } from './Generator.svelte'
   import Picture from './Picture.svelte'
 
+  type TrashItem = {token: string, source: string, name: string, missing: boolean}
+  let trash = $state<TrashItem[]>([])
+  let trashView = $state<HTMLDialogElement>()
+  let trashError = $state('')
+  let trashButton = $state<HTMLButtonElement>()
+
+  async function undo(item: TrashItem) {
+    if (locked) return
+    deleting = true
+    trashError = ''
+    try {
+      const response = await fetch('/api/undo/' + item.token, {
+        method: 'POST', redirect: 'error', headers: {'X-Steersman': 'undo'}
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        if (response.status === 404) await load()
+        trashError = result.detail
+        return
+      }
+      const current = images.find(image => image.source === result.source)
+      if (current) updateImage(current, result)
+      else images = [result, ...images]
+      trash = trash.filter(other => other !== item)
+      deleting = false
+      await tick()
+      trashView?.querySelector('button')?.focus()
+    } catch {
+      trashError = 'Reload to check whether the output was restored.'
+    } finally {
+      deleting = false
+    }
+  }
+
   let images = $state<GalleryImage[]>([])
   async function load(): Promise<string> {
     const response = await fetch('/api/project', {cache: 'no-store'})
     if (!response.ok) throw new Error(response.statusText)
     const data = await response.json()
-    images = data.images
+    const current = new Map(images.map(image => [image.source, image]))
+    images = data.images.map((updated: GalleryImage) => {
+      const item = current.get(updated.source)
+      if (!item) return updated
+      updateImage(item, updated)
+      return item
+    })
+    selected = selected.filter(item => images.includes(item))
+    if (review && !images.includes(review.item)) review = undefined
+    if (failure && !images.includes(failure.item)) failure = undefined
+    trash = data.trash
     return data.name
   }
 
@@ -38,7 +82,73 @@
   let replaying = $state<GalleryImage>()
   let noticeText = $state('')
 
-  const locked = $derived(saving || !!pending || !!replaying)
+  type Deletion = {
+    items: GalleryImage[]
+    outputs: {name: string, files: string[], downstream: string[]}[]
+    confirmation: string
+  }
+  let selecting = $state(false)
+  let selected = $state<GalleryImage[]>([])
+  let deletion = $state<Deletion>()
+  let deleting = $state(false)
+  let confirmation = $state<HTMLDialogElement>()
+  const hidden = $derived(selected.filter(item => !visible.includes(item)).length)
+
+  function toggle(item: GalleryImage) {
+    selected = selected.includes(item) ? selected.filter(other => other !== item) : [...selected, item]
+  }
+
+  async function remove(items: GalleryImage[], approval?: Deletion) {
+    if (locked || !items.length) return
+    deleting = true
+    noticeText = ''
+    try {
+      const response = await fetch('/api/delete', {
+        method: 'POST', redirect: 'error',
+        headers: {'X-Steersman': 'delete', 'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          selected: items.map(({source, revision, original}) => ({source, revision, original})),
+          confirmation: approval?.confirmation
+        })
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        confirmation?.close()
+        noticeText = typeof result.detail === 'string' ? result.detail : 'Check the selection and try again.'
+      } else if (!Array.isArray(result)) {
+        deletion = {...result, items}
+        deleting = false
+        await tick()
+        confirmation?.showModal()
+      } else {
+        confirmation?.close()
+        viewer?.close()
+        browsing = []
+        const position = visible.findIndex(item => items.includes(item))
+        const tokens = new Set(result.map((entry: TrashItem) => entry.token))
+        const restoredElsewhere = trash.some(entry => !tokens.has(entry.token))
+        trash = result
+        const removed = new Set(trash.map(item => item.source))
+        images = images.filter(item => !removed.has(item.source))
+        if (review && removed.has(review.item.source)) review = undefined
+        if (failure && removed.has(failure.item.source)) failure = undefined
+        selecting = false
+        selected = []
+        if (restoredElsewhere) await load()
+        deleting = false
+        await tick()
+        if (visible.length) focusResult(Math.max(0, position))
+        else trashButton?.focus()
+      }
+    } catch {
+      confirmation?.close()
+      noticeText = 'Couldn’t confirm deletion status. Reload the gallery to check.'
+    } finally {
+      deleting = false
+    }
+  }
+
+  const locked = $derived(deleting || saving || !!pending || !!replaying)
 
   async function save(item: GalleryImage, favorite: boolean, tags: string[]) {
     if (locked) return
@@ -178,8 +288,17 @@
   }
 
   function navigate(event: KeyboardEvent) {
-    if (!viewer?.open || event.target instanceof HTMLInputElement || event.isComposing) return
+    if (event.isComposing || event.defaultPrevented || confirmation?.open || trashView?.open) return
+    if (event.target instanceof Element && event.target.closest('input,textarea,select,form,aside,[contenteditable]')) return
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
+    if (event.key === 'Delete' && !event.repeat) {
+      const items = viewer?.open ? browsing.slice(index, index + 1) : selected
+      if (items.length && !locked) {
+        event.preventDefault()
+        void remove(items)
+      }
+    }
+    if (!viewer?.open || deleting) return
     if (event.key === 'ArrowLeft') select(index - 1)
     if (event.key === 'ArrowRight') select(index + 1)
   }
@@ -192,7 +311,7 @@
 {:then name}
 <div class="studio">
   <aside>
-    <Generator bind:this={generator} bind:busy replaying={!!replaying || saving} onPending={count => pending = count} onSaved={prepend} />
+    <Generator {images} bind:this={generator} bind:busy replaying={!!replaying || saving || deleting} onPending={count => pending = count} onSaved={prepend} />
   </aside>
   <div class="gallery">
     <div class="heading">
@@ -212,7 +331,54 @@
         favorites = false
         searchBox?.focus()
       }}>Clear</button>
+      <button disabled={deleting || !images.length} aria-pressed={selecting} onclick={() => {
+        selecting = !selecting
+        selected = []
+      }}>{selecting ? 'Cancel selection' : 'Select'}</button>
+      {#if selecting}
+        <span role="status">{selected.length} selected{hidden ? ` · ${hidden} hidden` : ''}</span>
+        <button class="danger" aria-disabled={locked || !selected.length} onclick={() => remove(selected)}>Delete</button>
+      {/if}
+      <button bind:this={trashButton} disabled={deleting} onclick={() => {
+        trashError = ''
+        trashView?.showModal()
+      }}>Trash ({trash.length})</button>
     </div>
+    {#if selecting || trash.length}
+      <p>Undo in Trash until the Steersman server stops.</p>
+    {/if}
+    <dialog class="delete" bind:this={trashView} aria-label="Trash" oncancel={event => { if (deleting) event.preventDefault() }}>
+      <nav><h2>Trash</h2><button disabled={deleting} onclick={() => trashView?.close()}>Close</button></nav>
+      <p>Trash empties when the Steersman server stops normally, including Ctrl+C. Closing this tab keeps Trash.</p>
+      {#if trashError}<p role="alert">{trashError}</p>{/if}
+      {#each trash as item (item.token)}
+        <p><code>{quoted(item.name)}</code>{item.missing ? ' · Original missing' : ''}
+          <button disabled={locked} aria-label={'Undo deletion of ' + item.name} onclick={() => undo(item)}>Undo</button>
+        </p>
+      {:else}
+        <p>Trash is empty.</p>
+      {/each}
+    </dialog>
+    <dialog class="delete" bind:this={confirmation} aria-labelledby="delete-title"
+      oncancel={event => { if (deleting) event.preventDefault() }} onclose={() => deletion = undefined}>
+      {#if deletion}
+        {@const approval = deletion}
+        <h2 id="delete-title">Deletion may prevent Replay</h2>
+        <p>Only selected outputs move to Trash. Undo restores one output at a time. If you restore a dependent output, also restore its sources before the server stops.</p>
+        {#each approval.outputs as output}
+          <h3>{quoted(output.name)}{output.files.includes(output.name) ? '' : ' · Original missing'}</h3>
+          <ul>{#each output.files as file}<li><code>{quoted(file)}</code></li>{/each}</ul>
+          {#if output.downstream.length}
+            <strong>Replay may fail for these dependent outputs</strong>
+            <ul>{#each output.downstream as name}<li><code>{quoted(name)}</code>{approval.items.some(item => item.name === name) ? ' · Selected' : ''}</li>{/each}</ul>
+          {/if}
+        {/each}
+        <nav>
+          <button disabled={deleting} onclick={() => confirmation?.close()}>Cancel</button>
+          <button class="danger" disabled={deleting} onclick={() => remove(approval.items, approval)}>Delete</button>
+        </nav>
+      {/if}
+    </dialog>
     {#snippet notice()}
       {#if noticeText}
         <div class="notice" role="alert">
@@ -234,8 +400,10 @@
       {#each visible as item, i (item)}
         {@const split = item.name.lastIndexOf('/') + 1}
         {@const status = tileStatus(item)}
-        <button class="tile" onclick={() => show(i)}>
+        <button class="tile" aria-pressed={selecting ? selected.includes(item) : undefined}
+          aria-disabled={deleting} onclick={() => { if (!deleting) selecting ? toggle(item) : show(i) }}>
           <Picture {...item} />
+          {#if selecting}<span>{selected.includes(item) ? '✓ Selected' : 'Select'}</span>{/if}
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
           {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
           {#if status}
@@ -249,12 +417,13 @@
         </button>
       {/each}
     </div>
-    <dialog onclose={() => { if (!viewer?.open) closeViewer() }} bind:this={viewer} aria-label="Image viewer">
+    <dialog onclose={() => { if (!viewer?.open) closeViewer() }} bind:this={viewer} oncancel={event => { if (deleting) event.preventDefault() }} aria-label="Image viewer">
       <nav>
         <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
         <small aria-live="polite">{index + 1} / {browsing.length}</small>
         <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
-        <button onclick={() => viewer?.close()}>Close</button>
+        <button class="danger" aria-disabled={locked} onclick={() => remove([browsing[index]])}>Delete</button>
+        <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
         {@render notice()}
       </nav>
       {#if browsing.length}{#key browsing[index]}
@@ -263,6 +432,7 @@
           <Picture {...item} full />
           <section>
             <h2>{item.name}</h2>
+            <small>Undo in Trash until the Steersman server stops.</small>
             <button disabled={busy || locked} onclick={() => {
               viewer?.close()
               generator?.copyFrom(item)
@@ -396,6 +566,10 @@
   .tooltip { top: 0; right: 0; width: max-content; max-width: 6.25rem; font-size: .75rem; opacity: 0; pointer-events: none }
   .badge:hover .tooltip, .tile:focus-visible .tooltip { opacity: 1; pointer-events: auto }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
+  dialog.delete { width: min(34rem, 92vw); box-sizing: border-box; padding: 1rem; overflow-wrap: anywhere }
+  .delete nav { top: auto; bottom: 0; padding-inline: 0 }
+  .delete strong, button.danger { color: #ffa794 }
+  .delete h3 { white-space: pre-wrap }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
   dialog nav > button:last-of-type { margin-left: auto }
