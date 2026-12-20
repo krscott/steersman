@@ -396,7 +396,7 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
 
 
 def create_app(directory: Path, client: ComfyUI) -> FastAPI:
-    directory = Path(os.path.abspath(directory))
+    directory = directory.resolve(strict=True)
     app = FastAPI(openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}

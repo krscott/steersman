@@ -68,6 +68,7 @@
       const position = visible.indexOf(item)
       Object.assign(item, result)
       if (result.original && failure?.item === item) failure = undefined
+      if (result.original && review?.item === item) review = undefined
       await tick()
       if (focused?.matches('button.tile') && !focused.isConnected && document.activeElement === document.body) {
         focusResult(position)
