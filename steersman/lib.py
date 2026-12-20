@@ -408,15 +408,7 @@ def create_app(
 
     sources: dict[str, tuple[deletion.Target, GalleryImage]] = {}
 
-    def register(path: Path | None) -> str | None:
-        if path is None:
-            return None
-        try:
-            info = path.lstat()
-        except OSError:
-            return None
-        if not stat.S_ISREG(info.st_mode):
-            return None
+    def register(path: Path, info: os.stat_result) -> str:
         token = secrets.token_hex(16)
         url = f"/api/images/{token}"
         files[url] = path, info
@@ -429,8 +421,8 @@ def create_app(
             source=source,
             revision=entry.companion_digest.hex(),
             name=_label(path.relative_to(directory)),
-            original=register(path) if entry.present else None,
-            preview=register(entry.preview),
+            original=register(path, entry.original) if entry.original else None,
+            preview=register(*entry.cached) if entry.cached else None,
             batch=f"{output.batch_id} · {output.batch_index + 1} of {output.batch_size}",
             seed=_seed(output.seed),
             inputs=json.dumps(output.resolved_inputs, indent=2, ensure_ascii=False)
@@ -445,8 +437,8 @@ def create_app(
             path,
             item.revision,
             entry.metadata,
-            files[item.original][1] if item.original else None,
-            files[item.preview] if item.preview else None,
+            entry.original,
+            entry.cached,
         )
         sources[source] = target, item
         if not entry.present:
@@ -667,21 +659,17 @@ def create_app(
                         stream.write(data)
                     _check_target(directory, path, digest)
                     os.link(temp, path)
+                original = path.lstat()
+                if not stat.S_ISREG(original.st_mode):
+                    raise OSError
             except OSError:
                 raise HTTPException(
                     409,
                     "Couldn’t restore the original. Check for an existing file, disk space and write permissions. Restart to rescan.",
                 ) from None
             restored = item.model_copy()
-            restored.original = register(path)
-            if not restored.original:
-                raise HTTPException(
-                    409,
-                    "Restored file unavailable. Check the project and restart to rescan.",
-                )
-            target = replace(
-                sources[item.source][0], original=files[restored.original][1]
-            )
+            restored.original = register(path, original)
+            target = replace(sources[item.source][0], original=original)
             restored.preview = None
             restored.changed = (
                 identity.sha256 != hashlib.sha256(data).hexdigest()
@@ -862,10 +850,25 @@ def create_app(
                     return review
                 if body.confirmation != review.confirmation:
                     raise ValueError
-            except (KeyError, OSError, ValueError):
+            except UnicodeError:
+                raise HTTPException(
+                    409, "Rename project paths to valid UTF-8 and restart to rescan."
+                ) from None
+            except OSError as error:
+                location = Path(error.filename or directory)
+                label = _label(
+                    location.relative_to(directory)
+                    if location.is_relative_to(directory)
+                    else Path(location.name)
+                )
                 raise HTTPException(
                     409,
-                    "Cannot verify deletion. Check permissions and hard links, then restart to rescan and review dependencies.",
+                    f"Cannot inspect or remove {label!r}. Check permissions and restart to rescan.",
+                ) from None
+            except (KeyError, ValueError):
+                raise HTTPException(
+                    409,
+                    "Selection or dependencies changed. Check for symlinks and hard links, then restart to rescan.",
                 ) from None
 
             try:

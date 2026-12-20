@@ -5,7 +5,7 @@ import json
 import logging
 import stat
 from dataclasses import dataclass
-from os import stat_result
+from os import fstat, stat_result
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 
@@ -25,8 +25,16 @@ class Entry:
     companion: Companion
     metadata: stat_result
     companion_digest: bytes
-    present: bool
-    preview: Path | None
+    original: stat_result | None
+    cached: tuple[Path, stat_result] | None
+
+    @property
+    def present(self) -> bool:
+        return self.original is not None
+
+    @property
+    def preview(self) -> Path | None:
+        return self.cached[0] if self.cached else None
 
 
 def _stat(path: Path) -> stat_result | None:
@@ -45,7 +53,7 @@ def _revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None
 
 def _preview(
     root: Path, original: Path, output: Output, source: stat_result | None
-) -> Path | None:
+) -> tuple[Path, stat_result] | None:
     if original.suffix.lower() not in IMAGE_SUFFIXES:
         return None
     cache = root / _CACHE
@@ -71,7 +79,7 @@ def _preview(
                 except (OSError, SyntaxError):
                     _LOG.warning("Damaged preview %s", path)
                 else:
-                    existing = path
+                    existing = path, cached
                     stamp = saved.info.get("source")
         if source is None:
             return existing
@@ -103,7 +111,7 @@ def _preview(
             if _revision(_stat(path)) != _revision(cached):
                 raise ValueError(f"Preview changed during scan: {path}")
             Path(temp.name).replace(path)
-        return path
+            return path, fstat(temp.fileno())
     except Exception as error:
         # Image plugins can raise format-specific exceptions for damaged data.
         _LOG.warning("Cannot preview %s: %s", original, error)
@@ -155,7 +163,7 @@ def discover(
                 record,
                 metadata,
                 hashlib.sha256(data).digest(),
-                source is not None,
+                source,
                 None if review else _preview(root, original, output, source),
             )
     return index

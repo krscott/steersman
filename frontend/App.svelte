@@ -249,7 +249,7 @@
 {:then name}
 <div class="studio">
   <aside>
-    <Generator bind:this={generator} bind:busy replaying={!!replaying || saving || deleting} onPending={count => pending = count} onSaved={prepend} />
+    <Generator {images} bind:this={generator} bind:busy replaying={!!replaying || saving || deleting} onPending={count => pending = count} onSaved={prepend} />
   </aside>
   <div class="gallery">
     <div class="heading">
@@ -285,6 +285,9 @@
         {@const approval = deletion}
         <h2 id="delete-title">Permanently delete {approval.outputs.length} {approval.outputs.length === 1 ? 'output' : 'outputs'}?</h2>
         <p>Only the listed files will be deleted, including generation history. You can’t undo this.</p>
+        {#if selected.some(item => generator?.usesSource(item))}
+          <strong>Generator uses a selected output. After deletion, you can’t generate or save from the current form. Cancel to save your edits first.</strong>
+        {/if}
         {#each approval.outputs as output}
           <h3>{quoted(output.name)}{output.files.includes(output.name) ? '' : ' · Original missing'}</h3>
           <ul>{#each output.files as file}<li><code>{quoted(file)}</code></li>{/each}</ul>

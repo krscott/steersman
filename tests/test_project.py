@@ -12,7 +12,7 @@ from PIL import Image
 
 from steersman.comfyui import connect
 from steersman.lib import create_app
-from steersman.project import discover
+from steersman.project import Entry, discover
 
 
 def _companion(suffix: str) -> str:
@@ -313,6 +313,7 @@ def test_gallery_metadata(
         "dependency",
         "permissions",
         "hardlinks",
+        "registration",
         "missing",
     ],
 )
@@ -343,6 +344,14 @@ def test_delete(
     consumer("grandchild.json", "child.png")
     consumer("other.json", "../album/tree.2.png")
     consumer("thumb.json", str(preview.relative_to(tmp_path)))
+    if change == "registration":
+        snapshot = discover(tmp_path)
+        preview.write_bytes(b"unrelated")
+
+        def replaced(directory: Path, *, review: bool = False) -> dict[Path, Entry]:
+            return discover(directory, review=True) if review else snapshot
+
+        monkeypatch.setattr("steersman.lib.discover", replaced)
     origin = "http://127.0.0.1"
 
     async def check() -> None:
@@ -362,8 +371,15 @@ def test_delete(
                     await app.post(url, json=dict(selected=selected * 2))
                 ).status_code == 409
                 response = await app.post(url, json=body)
+                if change == "registration":
+                    assert response.status_code == 409
+                    assert preview.read_bytes() == b"unrelated"
+                    return
                 if change == "hardlinks":
                     assert response.status_code == 409
+                    assert (
+                        await app.post(url, json=dict(selected=selected[:1]))
+                    ).status_code == 409
                     assert original.exists() and missing.exists()
                     return
                 review = response.json()

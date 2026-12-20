@@ -22,7 +22,7 @@
 
   type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'number' | 'boolean', value: string, file?: File }
   type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
-  let { busy = $bindable(), onPending, onSaved, replaying }: { busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
+  let { images, busy = $bindable(), onPending, onSaved, replaying }: { images: GalleryImage[], busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
   let selected = $state('')
@@ -32,6 +32,11 @@
   let saved = $state('')
 
   let copied = $state('')
+  const deleted = $derived(!!copied && !images.some(item => item.source === workflow?.path))
+
+  export function usesSource(item: GalleryImage) {
+    return workflow?.path === item.source
+  }
   let name = $state('')
   let unmatched = $derived(!!copied && selected === workflow?.path)
 
@@ -98,7 +103,7 @@
   }
 
   async function run(action: 'generate' | 'save') {
-    if (!workflow || pending || replaying) return
+    if (!workflow || pending || replaying || deleted) return
     error = ''
     saved = ''
     loadingError = false
@@ -177,7 +182,11 @@
     <button onclick={() => load()}>Refresh</button>
   </div>
   {#if workflow}
-    {#if copied}<p>Copied from {copied}. Generate creates a new batch.</p>{/if}
+    {#if deleted}
+      <p role="alert">The copied output was deleted. Choose a workflow or copy another image to continue.</p>
+    {:else if copied}
+      <p>Copied from {copied}. Generate creates a new batch.</p>
+    {/if}
     {#each workflow.fields as field (field)}
       <label>{field.key}
         {#if field.kind === 'media'}
@@ -200,7 +209,7 @@
     {:else}
       <p>This workflow uses its saved settings.</p>
     {/each}
-    <button class="run" disabled={replaying} onclick={() => run('generate')}>Generate</button>
+    <button class="run" disabled={replaying || deleted} onclick={() => run('generate')}>Generate</button>
     {#if unmatched}
       <label>New workflow name (without .json)
         <input type="text" maxlength="80" bind:value={name} />
@@ -208,7 +217,7 @@
       {#if workflow.fields.some(field => field.kind === 'media')}
         <p>Save keeps the recorded ComfyUI image names. Only Generate uploads selected files.</p>
       {/if}
-      <button disabled={!name || replaying} onclick={() => run('save')}>Save to ComfyUI</button>
+      <button disabled={!name || replaying || deleted} onclick={() => run('save')}>Save to ComfyUI</button>
     {/if}
   {:else if !paths.length && !pending && !error}
     <p>No workflows found. Save one in ComfyUI and refresh.</p>
