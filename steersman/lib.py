@@ -80,6 +80,7 @@ class GalleryImage(Metadata):
 
 class TrashItem(BaseModel):
     token: str
+    source: str
     name: str
     missing: bool
 
@@ -906,7 +907,12 @@ def create_app(
 
     def trash_items() -> list[TrashItem]:
         return [
-            TrashItem(token=token, name=item.name, missing=item.original is None)
+            TrashItem(
+                token=token,
+                source=item.source,
+                name=item.name,
+                missing=item.original is None,
+            )
             for token, (_, item) in trash.copy().items()
         ]
 

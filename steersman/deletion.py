@@ -184,13 +184,15 @@ def review(
         index = discover(root, mode="dependencies")
     except ValueError as error:
         raise HTTPException(409, str(error)) from None
-    inputs = {item.target.path: item.inputs for item in trash}
+    inputs: dict[Path, set[Path]] = {}
     consumers: dict[Path, set[Path]] = {}
     for path, entry in index.items():
         inputs[path] = {
             source.local_path(path)
             for source in entry.companion.extra.steersman_output.sources.values()
         }
+    for item in trash:
+        inputs.setdefault(item.target.path, set()).update(item.inputs)
     for path, paths in inputs.items():
         for local in paths:
             consumers.setdefault(local, set()).add(path)

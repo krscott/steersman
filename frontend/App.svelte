@@ -3,7 +3,7 @@
   import Generator, { type GalleryImage } from './Generator.svelte'
   import Picture from './Picture.svelte'
 
-  type TrashItem = {token: string, name: string, missing: boolean}
+  type TrashItem = {token: string, source: string, name: string, missing: boolean}
   let trash = $state<TrashItem[]>([])
   let trashView = $state<HTMLDialogElement>()
   let trashError = $state('')
@@ -116,9 +116,10 @@
         browsing = []
         trash = result
         const position = visible.findIndex(item => items.includes(item))
-        images = images.filter(item => !items.includes(item))
-        if (review && items.includes(review.item)) review = undefined
-        if (failure && items.includes(failure.item)) failure = undefined
+        const removed = new Set(trash.map(item => item.source))
+        images = images.filter(item => !removed.has(item.source))
+        if (review && removed.has(review.item.source)) review = undefined
+        if (failure && removed.has(failure.item.source)) failure = undefined
         selecting = false
         selected = []
         deleting = false
@@ -387,7 +388,7 @@
         {@const split = item.name.lastIndexOf('/') + 1}
         {@const status = tileStatus(item)}
         <button class="tile" aria-pressed={selecting ? selected.includes(item) : undefined}
-          disabled={deleting} onclick={() => selecting ? toggle(item) : show(i)}>
+          aria-disabled={deleting} onclick={() => { if (!deleting) selecting ? toggle(item) : show(i) }}>
           <Picture {...item} />
           {#if selecting}<span>{selected.includes(item) ? '✓ Selected' : 'Select'}</span>{/if}
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>

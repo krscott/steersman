@@ -854,10 +854,16 @@ def test_trash(
                         return
                     assert first.status_code == 200
                     (removed,) = first.json()
-                    assert removed["missing"]
+                    assert (
+                        removed["missing"] and removed["source"] == items[0]["source"]
+                    )
+                    if case == "collision":
+                        child.with_suffix(".json").write_text(_companion(".png"))
                     review = (await api.post("/api/delete", json=source)).json()
                     assert review["outputs"][0]["downstream"] == ["child.png"]
                     assert original.exists()
+                    if case == "collision":
+                        child.with_suffix(".json").unlink()
                     response = await api.post(
                         "/api/delete",
                         json=dict(**source, confirmation=review["confirmation"]),
