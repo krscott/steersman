@@ -133,9 +133,14 @@ class Candidate:
     digest: bytes
 
 
-def _prompt(output: Output) -> str:
+def _prompt(output: Output) -> bytes | None:
     # Python equality conflates integer slots with booleans and floats.
-    return json.dumps(output.model_dump(include={"prompt"}), sort_keys=True)
+    try:
+        return json.dumps(
+            output.model_dump(include={"prompt"}), sort_keys=True, ensure_ascii=False
+        ).encode()
+    except UnicodeError:
+        return None
 
 
 def _consistent(batch: list[Entry]) -> bool:
@@ -144,6 +149,8 @@ def _consistent(batch: list[Entry]) -> bool:
     first = batch[0].companion.extra.steersman_output
     source_hashes = {key: source.sha256 for key, source in first.sources.items()}
     prompt = _prompt(first)
+    if prompt is None:
+        return False
     graph: dict[str, set[str]] = defaultdict(set)
     for key, node in first.prompt.items():
         for value in node.inputs.values():

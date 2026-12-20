@@ -509,6 +509,9 @@ def test_gc_batch_positions(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
     for i, path in enumerate([first, second]):
         metadata = path.with_suffix(".json")
         data = json.loads(metadata.read_bytes())
+        prompt = data["extra"]["steersman_output"]["prompt"]
+        prompt["2"] = dict(class_type="EmptyImage", inputs={})
+        prompt["1"]["inputs"]["images"] = ["2", 0]
         data["extra"]["steersman_output"].update(
             batch_size=2, batch_id="batch", batch_index=i
         )
@@ -519,6 +522,11 @@ def test_gc_batch_positions(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
     data["extra"]["steersman_result"]["index"] = 1
     second.with_suffix(".json").write_text(json.dumps(data))
     assert "2 Originals" in gc_cli("--budget-bytes", "0")
+    link = data["extra"]["steersman_output"]["prompt"]["1"]["inputs"]["images"]
+    link[1] = False
+    second.with_suffix(".json").write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+    link[1] = 0
     data["extra"]["steersman_output"]["model_pins"] = [
         dict(model=dict(folder="checkpoints", name="a"), sha256="0" * 64)
     ]
@@ -528,7 +536,16 @@ def test_gc_batch_positions(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
 
 @pytest.mark.parametrize(
     "problem",
-    ["missing", "cycle", "latent", "stale", "truncated", "moved", "malformed"],
+    [
+        "missing",
+        "cycle",
+        "latent",
+        "stale",
+        "truncated",
+        "moved",
+        "malformed",
+        "unicode",
+    ],
 )
 def test_gc_uncertain_recovery(
     tmp_path: Path, gc_cli: Callable[..., str], problem: str
@@ -554,7 +571,9 @@ def test_gc_uncertain_recovery(
     else:
         data = json.loads(metadata.read_bytes())
         node = data["extra"]["steersman_output"]["prompt"]["1"]
-        if problem == "malformed":
+        if problem == "unicode":
+            node["inputs"]["text"] = chr(0xD800)
+        elif problem == "malformed":
             node["inputs"]["images"] = ["2"]
         elif problem == "latent":
             node.update(class_type="LoadLatent", inputs=dict(latent="file.latent"))
