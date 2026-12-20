@@ -45,6 +45,7 @@ from steersman.generation import (
     save_batch,
     upload,
 )
+from steersman.model_files import ModelError, preflight
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
 
 STATIC = Path(__file__).with_name("static")
@@ -393,7 +394,9 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
     )
 
 
-def create_app(directory: Path, client: ComfyUI) -> FastAPI:
+def create_app(
+    directory: Path, client: ComfyUI, *, models_dir: Path | None = None
+) -> FastAPI:
     app = FastAPI(openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
@@ -556,6 +559,12 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
         finally:
             busy.release()
 
+    def check_models(output: Output, *, replay: bool) -> None:
+        try:
+            preflight(client, output, models_dir, replay=replay)
+        except ModelError as error:
+            raise HTTPException(409, f"{error} Nothing submitted.") from None
+
     @contextmanager
     def submit(prompt: Document, *, replay: bool) -> Generator[Submission]:
         submission: Submission | None = None
@@ -624,6 +633,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
             path, item = sources[token]
             digest = bytes.fromhex(item.revision)
             record = parse_companion(_check_target(directory, path, digest))
+            check_models(record.extra.steersman_output, replay=True)
             prompt = record.extra.steersman_output.model_dump()["prompt"]
             with submit(prompt, replay=True) as submission:
                 identity = record.extra.steersman_result
@@ -720,6 +730,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                     422, "Choose a local image for each media field. Nothing submitted."
                 )
             try:
+                check_models(output, replay=False)
                 upload(client, resolved.workflow, output, selected)
             except (ValueError, httpx.HTTPError):
                 raise HTTPException(

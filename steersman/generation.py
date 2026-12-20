@@ -28,6 +28,7 @@ from steersman.companion import (
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
 from steersman.form import Form, FormField, media_fields, read_form
+from steersman.model_files import preflight
 
 type Exporter = Callable[[Document, Form | None, Document], Export]
 
@@ -183,6 +184,7 @@ def generate(
     export: Exporter | None = None,
     overrides: Document | None = None,
     *,
+    models_dir: Path | None = None,
     polls: int = 600,
     sources: dict[str, Path] | None = None,
 ) -> list[Path]:
@@ -210,6 +212,7 @@ def generate(
         except ValueError:  # Different drives
             relative = str(path)
         recorded[key] = relative
+    preflight(client, output, models_dir, replay=False)
     upload(client, resolved.workflow, output, selected, paths=recorded)
     return save_batch(
         project, client.submit(resolved.prompt), resolved.workflow, output, polls=polls

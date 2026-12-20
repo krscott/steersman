@@ -18,6 +18,7 @@ from steersman.exporter import export_with_catalog, export_workflow
 from steersman.form import Form, read_form
 from steersman.generation import Export, generate, resolve
 from steersman.lib import create_app
+from steersman.model_files import ModelError, preflight
 from steersman.project import discover
 
 type Server = tuple[ComfyUI, list[tuple[str, int, bytes]]]
@@ -1354,3 +1355,58 @@ def test_source_images(
             assert output.sources["photo"].sha256 == digest
             assert not Path(output.sources["photo"].path).is_absolute()
             assert (path.parent / output.sources["photo"].path).resolve() == source
+
+
+def test_model_preflight(
+    server: Server,
+    expected_prompt: Document,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    client, script = server
+    expected_prompt["15"] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "test.safetensors"},
+    }
+    expected_prompt["16"] = {"class_type": "Custom", "inputs": {"ckpt_name": "ignored"}}
+
+    def export(saved: Document, form: Form | None, values: Document) -> Export:
+        return Export(saved, expected_prompt, [], {})
+
+    graph = (GET, 200, WORKFLOW.read_bytes())
+    listing = "GET /comfy/models/checkpoints"
+    found = (listing, 200, b'["test.safetensors"]')
+    script.extend([graph, (listing, 200, b"[]")])
+    with pytest.raises(ModelError, match="Missing.*test.safetensors"):
+        generate(tmp_path, client, "example.json", export)
+    file = tmp_path / "checkpoints/test.safetensors"
+    file.parent.mkdir()
+    file.write_bytes(b"one")
+    script.extend(
+        [
+            graph,
+            found,
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", image_bytes("PNG")),
+        ]
+    )
+    (original,) = generate(
+        tmp_path, client, "example.json", export, models_dir=tmp_path
+    )
+    output = parse_companion(
+        original.with_suffix(".json").read_bytes()
+    ).extra.steersman_output
+    assert [pin.sha256 for pin in output.model_pins] == [
+        hashlib.sha256(b"one").hexdigest()
+    ]
+    with pytest.raises(ModelError, match="models-dir"):
+        preflight(client, output, None, replay=True)
+    script.extend([found, found, found])
+    preflight(client, output, tmp_path, replay=True)
+    file.write_bytes(b"two")
+    with pytest.raises(ModelError, match="Wrong model"):
+        preflight(client, output, tmp_path, replay=True)
+    output.model_pins = []
+    preflight(client, output, None, replay=True)
