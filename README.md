@@ -35,7 +35,9 @@ access can remove selected originals, cached previews and companion files,
 including favorites and history for missing originals. Unlike garbage collection,
 this removes the information needed for Replay. Dependent outputs stay in place.
 Warnings follow recorded source paths through valid companions in this project
-only. Other projects may also use these files.
+only. Matching is case-sensitive, even on case-insensitive filesystems, so a
+source recorded with different capitalization may be missed. Other projects
+may also use these files.
 
 Avoid concurrent filesystem changes during deletion. The server rechecks the
 selection and dependencies before deleting files. A filesystem failure during

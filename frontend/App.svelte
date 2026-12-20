@@ -293,7 +293,7 @@
           <ul>{#each output.files as file}<li><code>{quoted(file)}</code></li>{/each}</ul>
           {#if output.downstream.length}
             <strong>These dependent outputs will stay, but Replay may fail</strong>
-            <ul>{#each output.downstream as name}<li>{quoted(name)}</li>{/each}</ul>
+            <ul>{#each output.downstream as name}<li><code>{quoted(name)}</code></li>{/each}</ul>
           {/if}
         {/each}
         <nav>
@@ -490,7 +490,7 @@
   dialog.delete { width: min(34rem, 92vw); box-sizing: border-box; padding: 1rem; overflow-wrap: anywhere }
   .delete nav { top: auto; bottom: 0; padding-inline: 0 }
   .delete strong, button.danger { color: #ffa794 }
-  .delete code { white-space: pre-wrap }
+  .delete h3 { white-space: pre-wrap }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
   dialog nav > button:last-of-type { margin-left: auto }
