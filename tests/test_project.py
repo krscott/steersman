@@ -14,6 +14,7 @@ from PIL import Image
 
 from steersman.__main__ import main
 from steersman.comfyui import connect
+from steersman.generation import Source
 from steersman.lib import create_app
 from steersman.project import discover
 
@@ -317,14 +318,11 @@ def _tracked(
         node="1", index=0, sha256=hashlib.sha256(path.read_bytes()).hexdigest()
     )
     if source:
-        output["sources"] = dict(
-            photo=dict(
-                path=source.name, sha256=hashlib.sha256(source.read_bytes()).hexdigest()
-            )
-        )
-        output["resolved_inputs"] = dict(photo="remote.png")
+        image = Source.image(source.read_bytes())
+        output["sources"] = dict(photo=dict(path=source.name, sha256=image.sha256))
+        output["resolved_inputs"] = dict(photo=image.name)
         output["prompt"]["2"] = dict(
-            class_type="LoadImage", inputs=dict(image="remote.png")
+            class_type="LoadImage", inputs=dict(image=image.name)
         )
         output["prompt"]["1"]["inputs"] = dict(image=["2", 0])
         data["nodes"].append(dict(data["nodes"][0], id=2, type="LoadImage"))
@@ -563,6 +561,44 @@ def test_gc_loader_cannot_produce_result(
     metadata = path.with_suffix(".json")
     data = json.loads(metadata.read_bytes())
     data["extra"]["steersman_result"]["node"] = "2"
+    metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+
+
+def test_gc_conflicting_upload(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    source = _tracked(tmp_path, "source")
+    path = _tracked(tmp_path, "consumer", source=source)
+    replacement = tmp_path / "new.png"
+    Image.new("RGB", (5, 5)).save(replacement)
+    metadata = path.with_suffix(".json")
+    data = json.loads(metadata.read_bytes())
+    data["extra"]["steersman_output"]["sources"]["photo"] = dict(
+        path=replacement.name, sha256=Source.image(replacement.read_bytes()).sha256
+    )
+    metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    report = gc_cli("--budget-bytes", "0")
+    assert (
+        "source media" in report
+        and "conflicting prompt" in report
+        and "--apply" not in report
+    )
+
+
+@pytest.mark.parametrize(
+    "kind,text",
+    [("DiffusersLoader", "directory"), ("CLIPTextEncode", "embedding:example")],
+)
+def test_gc_unknown_models(
+    tmp_path: Path, gc_cli: Callable[..., str], kind: str, text: str
+) -> None:
+    path = _tracked(tmp_path, "consumer")
+    metadata = path.with_suffix(".json")
+    data = json.loads(metadata.read_bytes())
+    data["extra"]["steersman_output"]["prompt"]["2"] = dict(
+        class_type=kind, inputs=dict(text=text)
+    )
     metadata.write_text(json.dumps(data))
     discover(tmp_path)
     assert "--apply" not in gc_cli("--budget-bytes", "0")

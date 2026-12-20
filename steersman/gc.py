@@ -41,6 +41,17 @@ def _models(output: Output, root: Path | None, verified: dict[ModelName, str]) -
     required: set[ModelName] = set()
     for node in output.prompt.values():
         spec = MODEL_LOADERS.get(node.class_type)
+        if (
+            not spec
+            and node.class_type != "LoadImage"
+            and "load" in node.class_type.lower()
+        ):
+            return False
+        if any(
+            isinstance(v, str) and "embedding:" in v.lower()
+            for v in node.inputs.values()
+        ):
+            return False
         if any(
             model_field(key) and (not spec or key not in spec[1:])
             for key in node.inputs
@@ -101,13 +112,16 @@ def _reason(
         }
         if loaders != inputs.keys() or len(inputs) != len(output.sources):
             return "untracked media input"
-        for source in inputs.values():
+        for node, source in inputs.items():
             local = Path(source.path)
+            if not local.is_relative_to(root):
+                return "external source"
+            image = read_image(local)
             if (
-                not local.is_relative_to(root)
-                or read_image(local).sha256 != source.expected
+                image.sha256 != source.expected
+                or image.name != output.prompt[node].inputs["image"]
             ):
-                return "external or changed source"
+                return "changed source or conflicting prompt filename"
     except (HTTPException, ValueError, OSError, RecursionError):
         return "cannot verify image or source media"
     try:
@@ -198,6 +212,11 @@ def collect(
     for path, entry in index.items():
         output = entry.companion.extra.steersman_output
         batches[output.batch_id].append(entry)
+        # A changed source map can disagree with the original upload name.
+        uploads = [node.inputs.get("image") for node in output.prompt.values()]
+        for name in [*uploads, *output.resolved_inputs.values()]:
+            if isinstance(name, str) and name.startswith("steersman-"):
+                source_hashes.add(Path(name).stem.removeprefix("steersman-"))
         for source in output.sources.values():
             source_hashes.add(source.sha256)
             local = path.parent / source.path

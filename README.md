@@ -136,9 +136,11 @@ GC leaves companions, previews, favorites and recorded sources in place. It
 requires consistent batch companions, a matching recorded result, a current preview, intact project-local
 source images and verified model pins for recorded models. Supply the local
 model tree with `--models-dir` for those checks. Unsupported or disconnected
-model loaders can prevent collection. Invalid or symlinked JSON can hide source
-references and stops the scan. Open the project in the
-gallery first to generate previews. GC runs offline and cannot verify custom
+model loaders can prevent collection. GC also skips unknown node types with
+“load” in their name and text containing `embedding:`. Other custom model and
+file references may go undetected. Invalid or symlinked JSON can hide source
+references, so GC stops if it encounters either. Open the project in the
+gallery first to refresh previews. GC runs offline and cannot verify custom
 node behavior, server availability or inputs absent from the record.
 
 ## ComfyUI client
