@@ -456,7 +456,7 @@ skips this directory when looking for companions and
 creates it on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
 PNG previews up to 512 pixels per side, keyed by relative original path, batch
 ID and batch index. Rescanning refreshes previews when the original's size,
-modification time or inode changes. If the original disappears or decoding
+modification time, change time, device or inode changes. If the original disappears or decoding
 fails, the last good preview remains available. Moving an output within the
 project changes its preview key. Only companions establish history.
 

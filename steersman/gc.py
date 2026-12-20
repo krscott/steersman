@@ -13,10 +13,20 @@ from fastapi import HTTPException
 
 from steersman.companion import Output, companion_path
 from steersman.form import media_fields, read_form
-from steersman.model_files import MODEL_LOADERS
+from steersman.model_files import MODEL_LOADERS, model_field
 from steersman.project import Entry, discover, revision
 from steersman.registry import ModelName
 from steersman.replay import open_parent, plan, read_image
+
+_MEDIA_LOADERS = (
+    "LoadImage",
+    "LoadImageMask",
+    "LoadImageOutput",
+    "LoadLatent",
+    "LoadAudio",
+    "LoadVideo",
+    "Load3D",
+)
 
 
 def _regular(path: Path) -> os.stat_result:
@@ -30,7 +40,13 @@ def _regular(path: Path) -> os.stat_result:
 def _models(output: Output, root: Path | None, verified: dict[ModelName, str]) -> bool:
     required: set[ModelName] = set()
     for node in output.prompt.values():
-        if spec := MODEL_LOADERS.get(node.class_type):
+        spec = MODEL_LOADERS.get(node.class_type)
+        if any(
+            model_field(key) and (not spec or key not in spec[1:])
+            for key in node.inputs
+        ):
+            return False
+        if spec:
             for field in spec[1:]:
                 value = node.inputs.get(field)
                 if not isinstance(value, str):
@@ -73,23 +89,17 @@ def _reason(
             ".jpg" if path.suffix.lower() == ".jpeg" else path.suffix.lower()
         ):
             return "Original differs from recorded result"
-        fields = media_fields(read_form(record.model_dump(by_alias=True)))
+        if not output.sources and media_fields(
+            read_form(record.model_dump(by_alias=True))
+        ):
+            return "untracked media input"
         inputs = plan(path, lambda _: record, set())[path].inputs
         loaders = {
             key
             for key, node in output.prompt.items()
-            if node.class_type
-            in (
-                "LoadImage",
-                "LoadImageMask",
-                "LoadImageOutput",
-                "LoadLatent",
-                "LoadAudio",
-                "LoadVideo",
-                "Load3D",
-            )
+            if node.class_type in _MEDIA_LOADERS
         }
-        if loaders != inputs.keys() or len(inputs) != len(fields):
+        if loaders != inputs.keys() or len(inputs) != len(output.sources):
             return "untracked media input"
         for source in inputs.values():
             local = Path(source.path)
@@ -121,6 +131,7 @@ def _consistent(batch: list[Entry]) -> bool:
     # Replay orders images by producing node and then position within that node.
     batch.sort(key=lambda e: e.companion.extra.steersman_output.batch_index)
     first = batch[0].companion.extra.steersman_output
+    source_hashes = {key: source.sha256 for key, source in first.sources.items()}
     graph: dict[str, set[str]] = defaultdict(set)
     for key, node in first.prompt.items():
         for value in node.inputs.values():
@@ -145,7 +156,13 @@ def _consistent(batch: list[Entry]) -> bool:
         if (
             not result
             or result.node not in output.prompt
+            or output.prompt[result.node].class_type in _MEDIA_LOADERS
+            or output.prompt[result.node].class_type in MODEL_LOADERS
             or output.prompt != first.prompt
+            or output.model_pins != first.model_pins
+            or output.models != first.models
+            or {key: source.sha256 for key, source in output.sources.items()}
+            != source_hashes
             or output.batch_size != len(batch)
             or output.batch_index != index
             or (previous is not None and result.node < previous)

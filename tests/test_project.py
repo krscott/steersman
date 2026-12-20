@@ -464,6 +464,14 @@ def test_gc_model_identity(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
     ]
     metadata.write_text(json.dumps(data))
     assert "--apply" not in gc_cli("--budget-bytes", "0")
+    output["prompt"]["3"] = dict(
+        class_type="VAELoader", inputs=dict(vae_name=model.name)
+    )
+    output["prompt"]["1"]["inputs"]["vae"] = ["3", 0]
+    original = metadata.read_bytes()
+    metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli(*args)
+    metadata.write_bytes(original)
     token = gc_cli(*args).split("--apply ")[1].split()[0]
     model.write_bytes(b"changed")
     with pytest.raises(SystemExit):
@@ -505,6 +513,11 @@ def test_gc_batch_positions(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
     data["extra"]["steersman_result"]["index"] = 1
     second.with_suffix(".json").write_text(json.dumps(data))
     assert "2 Originals" in gc_cli("--budget-bytes", "0")
+    data["extra"]["steersman_output"]["model_pins"] = [
+        dict(model=dict(folder="checkpoints", name="a"), sha256="0" * 64)
+    ]
+    second.with_suffix(".json").write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
 
 
 @pytest.mark.parametrize(
@@ -539,4 +552,17 @@ def test_gc_uncertain_recovery(
         else:
             node["inputs"]["images"] = ["1" if problem == "cycle" else "2", 0]
         metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+
+
+def test_gc_loader_cannot_produce_result(
+    tmp_path: Path, gc_cli: Callable[..., str]
+) -> None:
+    source = _tracked(tmp_path, "source")
+    path = _tracked(tmp_path, "consumer", source=source)
+    metadata = path.with_suffix(".json")
+    data = json.loads(metadata.read_bytes())
+    data["extra"]["steersman_result"]["node"] = "2"
+    metadata.write_text(json.dumps(data))
+    discover(tmp_path)
     assert "--apply" not in gc_cli("--budget-bytes", "0")
