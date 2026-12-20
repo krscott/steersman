@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { tick } from 'svelte'
+  import { onDestroy, tick } from 'svelte'
   import Generator, { type GalleryImage } from './Generator.svelte'
   import Picture from './Picture.svelte'
 
@@ -92,10 +92,53 @@
   let deletion = $state<Deletion>()
   let deleting = $state(false)
   let confirmation = $state<HTMLDialogElement>()
-  const hidden = $derived(selected.filter(item => !visible.includes(item)).length)
+  const selection = $derived(new Set(selected))
+  const hidden = $derived(selected.length - visible.filter(item => selection.has(item)).length)
 
-  const deletable = $derived(hidden ? [] : selected)
   let anchor = $state<GalleryImage>()
+
+  function clearSelection() {
+    selected = []
+    anchor = undefined
+    selecting = false
+  }
+
+  function pick(item: GalleryImage) {
+    anchor = item
+    selected = [item]
+  }
+
+  // A click can follow pointerup, even after a long press.
+  let touch: PointerEvent | 'ignore' | undefined
+  let hold: number | undefined
+
+  function cancelTouch() {
+    window.clearTimeout(hold)
+    if (touch) touch = 'ignore'
+  }
+
+  onDestroy(cancelTouch)
+
+  function startPress(event: PointerEvent, item: GalleryImage) {
+    window.clearTimeout(hold)
+    if (event.pointerType !== 'touch') {
+      touch = undefined
+      return
+    }
+    if (!event.isPrimary || deleting) {
+      touch = 'ignore'
+      return
+    }
+    touch = event
+    if (selecting) return
+    const tile = event.currentTarget
+    hold = window.setTimeout(() => {
+      touch = 'ignore'
+      if (!(tile instanceof Element) || !tile.isConnected || deleting || viewer?.open) return
+      selecting = true
+      pick(item)
+    }, 500)
+  }
 
   function choose(i: number, event: MouseEvent | KeyboardEvent) {
     if (deleting) return
@@ -107,12 +150,14 @@
         return
       }
     }
-    anchor = item
-    if (!selecting && !event.ctrlKey && !event.metaKey && event instanceof MouseEvent) {
-      selected = [item]
+    if (event instanceof MouseEvent && !selecting && !event.ctrlKey && !event.metaKey) {
+      const doubleClick = event.detail === 2 && anchor === item && !event.shiftKey
+      if ((event.detail && touch instanceof PointerEvent) || doubleClick) show(i)
+      else pick(item)
       return
     }
-    selected = selected.includes(item) ? selected.filter(other => other !== item) : [...selected, item]
+    anchor = item
+    selected = selection.has(item) ? selected.filter(other => other !== item) : [...selected, item]
   }
 
   async function remove(items: GalleryImage[], approval?: Deletion) {
@@ -149,9 +194,7 @@
         images = images.filter(item => !removed.has(item.source))
         if (review && removed.has(review.item.source)) review = undefined
         if (failure && removed.has(failure.item.source)) failure = undefined
-        anchor = undefined
-        selecting = false
-        selected = []
+        clearSelection()
         if (restoredElsewhere) await load()
         deleting = false
         await tick()
@@ -195,6 +238,7 @@
       const focused = document.activeElement
       const position = visible.indexOf(item)
       updateImage(item, result)
+      if (selected.length === 1 && selected[0] === item && !visible.includes(item)) clearSelection()
       await tick()
       if (focused?.matches('button.tile') && !focused.isConnected && document.activeElement === document.body) {
         focusResult(position)
@@ -214,9 +258,12 @@
   }
 
   function closeViewer() {
+    if (!browsing.length) return
     const current = visible.indexOf(browsing[index])
+    if (current < 0) clearSelection()
     browsing = []
-    if (document.activeElement === document.body || document.activeElement?.matches('button.tile') || viewer?.contains(document.activeElement)) {
+    const focus = document.activeElement
+    if (focus === document.body || focus?.matches('button.tile') || viewer?.contains(focus)) {
       focusResult(current < 0 ? index : current)
     }
   }
@@ -297,8 +344,7 @@
     if (next < 0 || next >= browsing.length) return
     draft = ''
     index = next
-    anchor = browsing[index]
-    selected = [anchor]
+    pick(browsing[index])
     viewer?.scrollTo(0, 0)
   }
 
@@ -314,7 +360,7 @@
     if (event.target instanceof Element && event.target.closest('input,textarea,select,form,aside,[contenteditable]')) return
     if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return
     if (event.key === 'Delete' && !event.repeat) {
-      const items = viewer?.open ? browsing.slice(index, index + 1) : deletable
+      const items = viewer?.open ? browsing.slice(index, index + 1) : selected
       if (items.length && !locked) {
         event.preventDefault()
         void remove(items)
@@ -326,7 +372,10 @@
   }
 </script>
 
-<svelte:window onkeydown={navigate} />
+<svelte:window onkeydown={navigate}
+  onpointerdowncapture={event => { if (!event.isPrimary) cancelTouch() }}
+  onpointerup={() => window.clearTimeout(hold)}
+  onpointercancel={cancelTouch} onblur={cancelTouch} />
 <header>Steersman</header>
 {#await project}
   <p>Opening project…</p>
@@ -353,22 +402,19 @@
         favorites = false
         searchBox?.focus()
       }}>Clear</button>
-      <button disabled={deleting || !images.length} aria-pressed={selecting} onclick={() => {
-        selecting = !selecting
-        if (!selecting) {
-          anchor = undefined
-          selected = []
-        }
-      }}>Select</button>
+      <button class="mode" disabled={deleting || !images.length} aria-pressed={selecting} onclick={() => {
+        if (selecting) clearSelection()
+        else selecting = true
+      }}>{selecting ? 'Cancel selection' : 'Select'}</button>
       <span role="status">{selected.length} selected · {hidden} hidden</span>
       <button disabled={deleting || hidden > 0 || selected.length !== 1} onclick={() => show(visible.indexOf(selected[0]))}>Open</button>
-      <button class="danger" aria-disabled={locked || !deletable.length} onclick={() => remove(deletable)}>Delete</button>
+      <button class="danger" aria-disabled={locked || !selected.length} onclick={() => remove(selected)}>Delete</button>
       <button bind:this={trashButton} disabled={deleting} onclick={() => {
         trashError = ''
         trashView?.showModal()
       }}>Trash ({trash.length})</button>
     </div>
-    <p>Double-click or press Enter to open. Clear filters before deleting hidden selections. Undo in Trash until the server stops.</p>
+    <p>Tap, double-click or press Enter to open. Hold to select. Delete includes hidden selections. Undo in Trash until the server stops.</p>
     <dialog class="delete" bind:this={trashView} aria-label="Trash" oncancel={event => { if (deleting) event.preventDefault() }}>
       <nav><h2>Trash</h2><button disabled={deleting} onclick={() => trashView?.close()}>Close</button></nav>
       <p>Trash empties when the Steersman server stops normally, including Ctrl+C. Closing this tab keeps Trash.</p>
@@ -422,7 +468,7 @@
       {#each visible as item, i (item)}
         {@const split = item.name.lastIndexOf('/') + 1}
         {@const status = tileStatus(item)}
-        <button class="tile" aria-pressed={selected.includes(item)} aria-disabled={deleting}
+        <button class="tile" aria-pressed={selection.has(item)} aria-disabled={deleting}
           onkeydown={event => {
             if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
@@ -430,12 +476,20 @@
             if (event.key === 'Enter') show(i)
             else choose(i, event)
           }}
+          onpointerdown={event => startPress(event, item)}
+          onpointermove={event => {
+            if (touch instanceof PointerEvent && event.pointerId === touch.pointerId &&
+                Math.hypot(event.clientX - touch.clientX, event.clientY - touch.clientY) > 8) cancelTouch()
+          }}
+          oncontextmenu={event => {
+            if (touch && (!(event instanceof PointerEvent) || event.pointerType === 'touch')) event.preventDefault()
+          }}
           onclick={event => {
-            if (event.detail === 2 && !event.ctrlKey && !event.metaKey && !event.shiftKey) show(i)
-            else choose(i, event)
+            if (!event.detail || touch !== 'ignore') choose(i, event)
+            touch = undefined
           }}>
           <Picture {...item} />
-          {#if selected.includes(item)}<span class="check" aria-hidden="true">✓</span>{/if}
+          {#if selection.has(item)}<span class="check" aria-hidden="true">✓</span>{/if}
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
           {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
           {#if status}
@@ -567,6 +621,8 @@
   form input { flex-basis: 5rem }
   .organize small { display: block; min-height: 1.5em }
   .chip { font-size: .85rem; padding: .4rem .65rem; margin: .15rem; max-width: 100%; color: #93dbcc }
+  .mode { width: 10rem }
+  .filters span { min-width: min(100%, 27ch); align-self: center; font-variant-numeric: tabular-nums }
   .check { position: absolute; bottom: 2.5rem; left: 1rem; background: #ffcf89; color: #101214; padding: .2rem .45rem; border-radius: 50%; pointer-events: none }
   .star { position: absolute; left: 1rem; top: 1rem; background: #101214; padding: .2rem .4rem; font-size: 1rem; border-radius: .35rem }
   button[aria-pressed=true] { color: #ffcf89; box-shadow: inset 0 0 0 1px currentColor }
@@ -592,7 +648,7 @@
   button:disabled { opacity: .65; cursor: wait }
   button:focus-visible { outline: 3px solid #93dbcc }
   button[aria-disabled=true] { color: #929aa5; cursor: default }
-  .tile { user-select: none; position: relative; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }
+  .tile { user-select: none; -webkit-touch-callout: none; position: relative; min-width: 0; text-align: left; display: flex; flex-direction: column; gap: .5rem }
   span { color: #ffcf89; font-size: .9rem }
   .badge, .tooltip { position: absolute; background: #101214; border-radius: .35rem; padding: .3rem }
   .badge { top: 1rem; right: 1rem; display: grid; box-shadow: 0 0 0 1px currentColor }
