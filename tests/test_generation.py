@@ -1464,7 +1464,7 @@ def test_missing_checkpoint_export(
         input_order=dict(required=["ckpt_name"]),
         output=["MODEL"],
     )
-    catalog["GLIGENLoader"] = dict(input=dict(optional={}), output=[])
+    catalog["GLIGENLoader"] = {"input": {"optional": {}}, "output": []}
     catalog["Sink"] = dict(
         input=dict(required=dict(model=["MODEL"])),
         input_order=dict(required=["model"]),
