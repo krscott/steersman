@@ -1411,6 +1411,9 @@ def test_model_preflight(
     ]
     with pytest.raises(ModelError, match="models-dir"):
         preflight(client, output, None, replay=True)
+    script.append((INFO, 200, b"{}"))
+    with pytest.raises(ModelError, match="output nodes"):
+        preflight(client, output, tmp_path, replay=True)
     script.extend([info, found, info, found, info, found])
     preflight(client, output, tmp_path, replay=True)
     file.write_bytes(b"two")
@@ -1461,6 +1464,7 @@ def test_missing_checkpoint_export(
         input_order=dict(required=["ckpt_name"]),
         output=["MODEL"],
     )
+    catalog["GLIGENLoader"] = dict(input=dict(optional={}), output=[])
     catalog["Sink"] = dict(
         input=dict(required=dict(model=["MODEL"])),
         input_order=dict(required=["model"]),

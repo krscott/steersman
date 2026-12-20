@@ -64,6 +64,10 @@ def _required(output: Output, sinks: set[str]) -> list[ModelName]:
     # ComfyUI executes only ancestors of output nodes. Disconnected loaders
     # can refer to files that are no longer installed.
     pending = [key for key, node in output.prompt.items() if node.class_type in sinks]
+    if not pending:
+        raise ModelError(
+            "Cannot determine required models. Check installed ComfyUI output nodes and /object_info."
+        )
     seen: set[str] = set()
     names: dict[ModelName, None] = {}
     while pending:
@@ -113,7 +117,7 @@ def preflight(
             len(expected) != len(output.model_pins) or expected.keys() != set(required)
         ):
             raise ModelError(
-                "Saved model identities disagree with the prompt. Check the companion."
+                "Saved model identities disagree with the prompt. Check installed output nodes and the companion."
             )
         listings = {
             folder: set(client.model_names(folder))

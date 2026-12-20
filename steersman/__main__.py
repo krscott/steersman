@@ -23,9 +23,7 @@ def main() -> None:
         default=DEFAULT_URL,
         help=f"Trusted ComfyUI server (default {DEFAULT_URL})",
     )
-    parser.add_argument(
-        "--models-dir", type=Path, help="Authoritative ComfyUI models tree"
-    )
+    parser.add_argument("--models-dir", help="Authoritative ComfyUI models tree")
     parser.add_argument(
         "--download-model",
         nargs=4,
@@ -33,14 +31,15 @@ def main() -> None:
         help="Install one registered model into --models-dir and exit",
     )
     args = parser.parse_args()
+    if args.models_dir == "":
+        parser.error("--models-dir cannot be empty")
+    models_dir = Path(args.models_dir) if args.models_dir is not None else None
     if args.download_model:
-        if args.models_dir is None:
+        if models_dir is None:
             parser.error("--download-model requires --models-dir")
         folder, name, digest, source = args.download_model
         try:
-            download(
-                args.models_dir, ModelName(folder=folder, name=name), digest, source
-            )
+            download(models_dir, ModelName(folder=folder, name=name), digest, source)
         except httpx.HTTPError:
             parser.error(
                 "Download failed. Check connectivity and public source access."
@@ -66,7 +65,7 @@ def main() -> None:
     try:
         with connect(args.comfy_url) as client:
             uvicorn.run(
-                create_app(directory, client, models_dir=args.models_dir),
+                create_app(directory, client, models_dir=models_dir),
                 headers=[("Content-Security-Policy", "frame-ancestors 'none'")],
                 host="127.0.0.1",
                 port=0,

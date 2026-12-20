@@ -232,7 +232,7 @@ def export_with_catalog(
                 continue
             info[kind] = deepcopy(info[kind])
             for field_name in fields:
-                spec = info[kind]["input"]["required"].get(field_name)
+                spec = info[kind].get("input", {}).get("required", {}).get(field_name)
                 if not spec:
                     continue
                 if isinstance(spec[0], list):
