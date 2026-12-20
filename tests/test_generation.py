@@ -1735,6 +1735,7 @@ def test_legacy_replay(
     for result, download in [
         (batch.replace(b'"9"', b'"10"'), None),
         (batch.replace(b'"images": [', b'"images": [null, '), None),
+        (batch.replace(b"same.png", b"first.png"), None),
         (batch, image_bytes("PNG")),
         (batch, png + b"third"),
     ]:
@@ -1787,7 +1788,7 @@ def test_legacy_replay(
             companion.write_bytes(before + b" ")
             assert (await app.post(url)).status_code == 409
             companion.write_bytes(before)
-            for _ in range(3):
+            for _ in range(4):
                 assert (await app.post(url)).status_code == 409
                 assert not target.exists()
             restored = (await app.post(url)).json()

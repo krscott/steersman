@@ -561,7 +561,11 @@
           <Picture {...item} />
           {#if selection.has(item)}<span class="check" aria-hidden="true">✓</span>{/if}
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
-          {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
+          {#if item.legacy && selection.has(item)}
+            <span class="marker">Legacy</span>
+          {:else if item.favorite}
+            <span class="marker" role="img" aria-label="Favorite">★</span>
+          {/if}
           {#if status}
             <span class="badge">
               <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -721,7 +725,7 @@
   .mode { width: 10rem }
   .filters span { min-width: min(100%, 27ch); align-self: center; font-variant-numeric: tabular-nums }
   .check { position: absolute; bottom: 2.5rem; left: 1rem; background: #ffcf89; color: #101214; padding: .2rem .45rem; border-radius: 50%; pointer-events: none }
-  .star { position: absolute; left: 1rem; top: 1rem; background: #101214; padding: .2rem .4rem; font-size: 1rem; border-radius: .35rem }
+  .marker { position: absolute; left: 1rem; top: 1rem; background: #101214; padding: .2rem .4rem; font-size: 1rem; border-radius: .35rem }
   button[aria-pressed=true] { color: #ffcf89; box-shadow: inset 0 0 0 1px currentColor }
   .filters button:disabled, form button:disabled { cursor: default }
   .placeholder { padding: .65rem; border-radius: .5rem; background: #1e2529; color: #b3c8c5; font-size: .8rem }

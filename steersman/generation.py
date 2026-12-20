@@ -306,6 +306,8 @@ def replay_image(submission: Submission, record: Companion) -> bytes:
         if (
             not isinstance(images, list)
             or len(images) != output.batch_size
+            or len({(f.ref.subfolder, f.ref.filename) for f in result.files})
+            != output.batch_size
             or any(f.node_id != "9" or f.ref.type != "output" for f in result.files)
         ):
             raise ReplayMismatch("Expected the saved image batch from node 9.")
