@@ -314,6 +314,7 @@ def test_gallery_metadata(
         "double-slash",
         "permissions",
         "hardlinks",
+        "preview-backup",
         "registration",
         "missing",
     ],
@@ -331,6 +332,8 @@ def test_delete(
     missing.unlink()
     if change == "hardlinks":
         missing.hardlink_to(original)
+    elif change == "preview-backup":
+        (tmp_path / "backup.png").hardlink_to(preview)
     unrelated = tmp_path / "input.png"
     unrelated.write_bytes(original.read_bytes())
 
@@ -375,6 +378,12 @@ def test_delete(
                 if change == "registration":
                     assert response.status_code == 409
                     assert preview.read_bytes() == b"unrelated"
+                    return
+                if change == "preview-backup":
+                    assert response.status_code == 409
+                    detail = response.json()["detail"]
+                    assert preview.name in detail and "album/tree.2.png" in detail
+                    assert preview.exists() and original.exists()
                     return
                 if change == "hardlinks":
                     assert response.status_code == 409

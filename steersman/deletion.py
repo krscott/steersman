@@ -112,7 +112,7 @@ def review(root: Path, targets: list[Target]) -> Review:
             if expected.st_nlink != 1:
                 raise HTTPException(
                     409,
-                    f"Cannot delete {label(path)!r} because it has other hard links. Deselect this output and try again.",
+                    f"Cannot delete {label(path)!r} because it has other hard links. Deselect {label(target.path)!r} and try again.",
                 )
         seen: set[Path] = set()
         pending = list(files)
