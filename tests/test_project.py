@@ -847,6 +847,15 @@ def test_trash(
                         )
                         for item in items
                     ]
+                    if case == "undo":
+                        both = missing["selected"] + source["selected"]
+                        warning = await api.post(
+                            "/api/delete", json=dict(selected=both)
+                        )
+                        assert warning.json()["outputs"][1]["downstream"] == [
+                            "child.png"
+                        ]
+                        assert original.exists() and child.with_suffix(".json").exists()
                     first = await api.post("/api/delete", json=missing)
                     if case == "trash-link":
                         assert first.status_code == 409

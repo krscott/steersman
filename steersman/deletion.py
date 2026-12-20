@@ -197,7 +197,6 @@ def review(
         for local in paths:
             consumers.setdefault(local, set()).add(path)
 
-    selected = {target.path for target in targets}
     outputs: list[Removal] = []
     for target in targets:
         if index[target.path].companion_digest.hex() != target.revision:
@@ -229,7 +228,7 @@ def review(
             Removal(
                 name=label(target.path),
                 files=[label(path) for path, expected in files.items() if expected],
-                downstream=sorted(label(path) for path in seen - selected),
+                downstream=sorted(label(path) for path in seen - {target.path}),
             )
         )
     digest = hashlib.sha256(repr((targets, outputs)).encode()).hexdigest()

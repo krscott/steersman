@@ -36,9 +36,10 @@ items. In the viewer, Delete moves only the current image. Anyone with server
 access can move outputs to **Trash**, including favorites and missing originals.
 
 Only a risk to another output’s Replay prompts for confirmation. Warnings follow
-recorded source paths through this project, including outputs already in this
-server’s Trash. Matching is case-sensitive. Other projects and differently
-capitalized references may be missed. Dependents stay in place.
+recorded source paths through this project, including selected outputs and
+those already in this server’s Trash. Undo restores one output at a time,
+so restore its sources too. Matching is case-sensitive. Other projects and differently
+capitalized references may be missed. Unselected dependents stay in place.
 
 **Undo in Trash before stopping the server.** Closing or reloading a tab keeps
 Trash. Graceful shutdown (including Ctrl+C) permanently removes this session’s

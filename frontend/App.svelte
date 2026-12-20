@@ -351,13 +351,13 @@
       {#if deletion}
         {@const approval = deletion}
         <h2 id="delete-title">Deletion may prevent Replay</h2>
-        <p>Only the listed outputs move to Trash. Dependent outputs, including those already in Trash, may need these files. Undo before the Steersman server stops.</p>
+        <p>Only selected outputs move to Trash. Undo restores one output at a time. If you restore a dependent output, also restore its sources before the server stops.</p>
         {#each approval.outputs as output}
           <h3>{quoted(output.name)}{output.files.includes(output.name) ? '' : ' · Original missing'}</h3>
           <ul>{#each output.files as file}<li><code>{quoted(file)}</code></li>{/each}</ul>
           {#if output.downstream.length}
-            <strong>These dependent outputs will stay, but Replay may fail</strong>
-            <ul>{#each output.downstream as name}<li><code>{quoted(name)}</code></li>{/each}</ul>
+            <strong>Replay may fail for these dependent outputs</strong>
+            <ul>{#each output.downstream as name}<li><code>{quoted(name)}</code>{approval.items.some(item => item.name === name) ? ' · Selected' : trash.some(item => item.name === name) ? ' · In Trash' : ''}</li>{/each}</ul>
           {/if}
         {/each}
         <nav>
