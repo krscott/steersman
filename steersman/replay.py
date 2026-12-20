@@ -64,7 +64,7 @@ def plan(
                     ):
                         raise ValueError
                     source = output.sources[field.key]
-                    local = Path(os.path.abspath(path.parent / source.path))
+                    local = source.local_path(path)
                     restore = local in known and not local.exists()
                     if restore:
                         visit(local)

@@ -90,7 +90,7 @@ def review(root: Path, targets: list[Target]) -> Review:
     consumers: dict[Path, set[Path]] = {}
     for path, entry in index.items():
         for source in entry.companion.extra.steersman_output.sources.values():
-            local = Path(os.path.abspath(path.parent / source.path))
+            local = source.local_path(path)
             consumers.setdefault(local, set()).add(path)
 
     selected = {target.path for target in targets}

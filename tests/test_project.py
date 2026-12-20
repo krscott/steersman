@@ -311,6 +311,7 @@ def test_gallery_metadata(
         "symlink",
         "directory",
         "dependency",
+        "double-slash",
         "permissions",
         "hardlinks",
         "registration",
@@ -406,6 +407,10 @@ def test_delete(
                     original.parent.symlink_to(moved)
                 elif change == "dependency":
                     consumer("new.json", "a.png")
+                elif change == "double-slash":
+                    consumer("new.json", "/" + str(original))
+                    updated = (await app.post(url, json=body)).json()
+                    assert "new.png" in updated["outputs"][1]["downstream"]
                 elif change == "permissions":
                     preview.parent.chmod(0o555)
                     if os.access(preview.parent, os.W_OK):

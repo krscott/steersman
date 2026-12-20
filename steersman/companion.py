@@ -2,6 +2,7 @@
 
 import json
 import math
+import os
 from pathlib import Path
 from typing import Annotated, Self
 
@@ -62,6 +63,11 @@ class PromptNode(_Extensible):
 class SourceMedia(_Record):
     path: Text
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+    def local_path(self, consumer: Path) -> Path:
+        # Match Linux path lookup, including //, without following symlinks.
+        absolute = os.path.abspath(consumer.parent / self.path)
+        return Path("/") / absolute.lstrip("/")
 
 
 class Output(_Record):
