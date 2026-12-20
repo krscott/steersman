@@ -109,8 +109,8 @@ Results can differ even with the same seed. Replay checks the batch size
 and image format. New companions also store the output node, zero-based
 position within that node and original file SHA-256 in `extra.steersman_result`.
 Replay rejects a changed position and reports differing bytes in the current
-session. Older companions rely on batch order alone. Changes to models or
-untracked ComfyUI inputs under the same names cannot be detected directly.
+session. Older companions rely on batch order alone. Changes to unpinned models
+or untracked ComfyUI inputs under the same names cannot be detected directly.
 
 ## ComfyUI client
 
@@ -181,8 +181,46 @@ identifying it again.
 Discovery can ask ComfyUI to enumerate
 a folder. Discovery skips malformed relative names and preserves native spelling.
 Concurrent identification uses empty lock files in the adjacent `locks` directory.
-The registry performs no startup scans or hashing. Generation and replay do not
-consult this registry yet. It performs no downloads or integrity verification.
+The registry performs no startup scans or hashing.
+
+### Checking and restoring models
+
+Before generation or Replay, Steersman checks literal filenames upstream of output nodes against
+ComfyUI's `/models/{folder}` for standard checkpoint, LoRA, ControlNet, UNET,
+CLIP (including Dual and Vision), style and GLIGEN loaders. Other nodes,
+linked inputs and VAEs (which can represent several files or built-in options)
+remain subject to ComfyUI validation. A remote listing establishes names only.
+
+Use `steersman --models-dir /mnt/comfy/models [directory]` or pass
+`models_dir=Path(...)` to Python's `generate` to record SHA-256 identities
+in new companions. Replay checks each step’s pins before uploading its sources
+or queueing its prompt. It stops if the mapping is absent or the bytes differ.
+Unpinned Replay remains name-only.
+This verifies files at submission time. Keep files stable through execution
+and account for models already cached in ComfyUI.
+
+Use only a trusted Linux tree (local or mounted) with reliable registry
+timestamps and ordinary files under their category directories. It must
+match the server's actual loader paths, including spelling and forward
+slashes. Avoid extra model paths, legacy aliases and duplicate names that
+could cause ComfyUI to load a different file. Steersman cannot detect such
+shadowing or verify a remote-only installation.
+
+To authorize one download, first register the exact identity and public
+source as above. Supply those same values explicitly, for example:
+
+```sh
+steersman --models-dir /mnt/comfy/models --download-model loras example.safetensors "$digest" "$url"
+```
+
+This standalone command accepts only `.safetensors` in supported categories.
+Create the destination directories first. They must support hard links and
+contain no symlinks below the trusted root on the selected path. Run as the user who reads the
+models. The command stages a private file, checks SHA-256 and publishes
+without replacing an existing name. Only public HTTPS downloads and redirects
+on supported Hugging Face and Civitai domains work. For other hosts, gated
+files or conflicts, restore the expected file manually. Workflow and companion
+URLs never authorize downloads. Steersman never installs custom nodes.
 
 ## Development
 
@@ -361,6 +399,7 @@ workflow (0.4 or 1). Save the resolved graph, including any form in
 
 `extra.steersman_output` version 1 stores the original suffix, resolved inputs,
 seed, API prompt for the whole generation, model names and known sources,
+optional `model_pins` (folder, filename and SHA-256),
 available component versions, tags and favorite status. The required `seed`
 summarizes literal `seed` and `noise_seed` inputs. It is a nonnegative integer
 (including zero) when all agree, or `null` for absent, unknown, linked or

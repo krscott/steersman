@@ -18,6 +18,7 @@ from steersman.exporter import export_with_catalog, export_workflow
 from steersman.form import Form, read_form
 from steersman.generation import Export, generate, resolve
 from steersman.lib import create_app
+from steersman.model_files import ModelError, preflight
 from steersman.project import discover
 
 type Server = tuple[ComfyUI, list[tuple[str, int, bytes]]]
@@ -1356,8 +1357,12 @@ def test_source_images(
             assert (path.parent / output.sources["photo"].path).resolve() == source
 
 
+@pytest.mark.parametrize("pinned_step", [None, 0, 1, 2])
 def test_recursive_replay(
-    tmp_path: Path, catalog: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+    pinned_step: int | None,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
     project = tmp_path / "project"
@@ -1367,6 +1372,7 @@ def test_recursive_replay(
     external = tmp_path / "source.png"
     external.write_bytes(png)
     uploads: list[str] = []
+    submissions: list[str] = []
     result = png
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -1382,6 +1388,7 @@ def test_recursive_replay(
                     200, json=dict(name=name, type="input", subfolder="")
                 )
             case "/prompt":
+                submissions.append(uploads[-1])
                 assert (
                     json.loads(request.content)["prompt"]["2"]["inputs"]["image"]
                     == uploads[-1]
@@ -1403,6 +1410,25 @@ def test_recursive_replay(
             )
         _, first, middle, target = paths
         uploads.clear()
+        submissions.clear()
+        if pinned_step is not None:
+            pinned = paths[1 + pinned_step].with_suffix(".json")
+            saved = json.loads(pinned.read_bytes())
+            output = saved["extra"]["steersman_output"]
+            output["model_pins"] = [
+                dict(
+                    model=dict(folder="checkpoints", name="test.safetensors"),
+                    sha256="a" * 64,
+                )
+            ]
+            output["prompt"]["15"] = dict(
+                class_type="CheckpointLoaderSimple",
+                inputs=dict(ckpt_name="test.safetensors"),
+            )
+            output["prompt"]["17"] = dict(
+                class_type="Sink", inputs=dict(model=["15", 0])
+            )
+            pinned.write_text(json.dumps(saved))
         for path in paths[1:]:
             path.unlink()
         companion = first.with_suffix(".json")
@@ -1433,6 +1459,15 @@ def test_recursive_replay(
                 assert response.status_code == 428
                 approved = response.json()["detail"]
                 assert [a["path"] for a in approved] == list(map(str, paths[:-1]))
+                if pinned_step is not None:
+                    assert not uploads and not submissions
+                    blocked = await app.post(url, json=approved)
+                    assert blocked.status_code == 409 and "--models-dir" in blocked.text
+                    assert len(uploads) == len(submissions) == pinned_step
+                    assert [p.exists() for p in paths[1:]] == [
+                        i < pinned_step for i in range(3)
+                    ]
+                    return
                 external.unlink()
                 assert (await app.post(url, json=approved)).status_code == 409
                 external.symlink_to(companion)
@@ -1471,3 +1506,128 @@ def test_recursive_replay(
         base_url="http://example.test", transport=httpx.MockTransport(handler)
     ) as http:
         asyncio.run(check(ComfyUI(http)))
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="Linux model tree")
+def test_model_preflight(
+    server: Server,
+    expected_prompt: Document,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    client, script = server
+    expected_prompt["17"] = {"class_type": "Sink", "inputs": {"model": ["15", 0]}}
+    expected_prompt["18"] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "unused"},
+    }
+    expected_prompt["15"] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "test.safetensors"},
+    }
+    expected_prompt["16"] = {"class_type": "Custom", "inputs": {"ckpt_name": "ignored"}}
+
+    def export(saved: Document, form: Form | None, values: Document) -> Export:
+        return Export(saved, expected_prompt, [], {})
+
+    graph = (GET, 200, WORKFLOW.read_bytes())
+    listing = "GET /comfy/models/checkpoints"
+    found = (listing, 200, b'["test.safetensors"]')
+    info = (INFO, 200, b'{"Sink":{"output_node":true}}')
+    script.extend([graph, info, (listing, 200, b"[]")])
+    with pytest.raises(ModelError, match="Missing.*test.safetensors"):
+        generate(tmp_path, client, "example.json", export)
+    file = tmp_path / "checkpoints/test.safetensors"
+    file.parent.mkdir()
+    file.write_bytes(b"one")
+    script.extend(
+        [
+            graph,
+            info,
+            found,
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", image_bytes("PNG")),
+        ]
+    )
+    (original,) = generate(
+        tmp_path, client, "example.json", export, models_dir=tmp_path
+    )
+    output = parse_companion(
+        original.with_suffix(".json").read_bytes()
+    ).extra.steersman_output
+    assert [pin.sha256 for pin in output.model_pins] == [
+        hashlib.sha256(b"one").hexdigest()
+    ]
+    with pytest.raises(ModelError, match="models-dir"):
+        preflight(client, output, None, replay=True)
+    script.append((INFO, 200, b"{}"))
+    with pytest.raises(ModelError, match="output nodes"):
+        preflight(client, output, tmp_path, replay=True)
+    script.extend([info, found, info, found, info, found])
+    preflight(client, output, tmp_path, replay=True)
+    file.write_bytes(b"two")
+    with pytest.raises(ModelError, match="Wrong model"):
+        preflight(client, output, tmp_path, replay=True)
+    output.model_pins = []
+    preflight(client, output, None, replay=True)
+
+
+@pytest.mark.parametrize(
+    "options", [[], ["other.safetensors"], ["MISSING.safetensors"], "COMBO"]
+)
+def test_missing_checkpoint_export(
+    server: Server, tmp_path: Path, catalog: dict[str, Any], options: list[str] | str
+) -> None:
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["nodes"].extend(
+        [
+            dict(
+                id=10,
+                type="CheckpointLoaderSimple",
+                widgets_values=["missing.safetensors"],
+                properties={},
+                outputs=[dict(name="MODEL", type="MODEL", links=[7])],
+            ),
+            dict(
+                id=11,
+                type="Sink",
+                inputs=[dict(name="model", type="MODEL", link=7)],
+                properties={},
+            ),
+        ]
+    )
+    for node in graph["nodes"][-2:]:
+        node.update(pos=[0, 0], size=[100, 100], flags={}, order=node["id"], mode=0)
+    graph["links"].append([7, 10, 0, 11, 0, "MODEL"])
+    catalog["CheckpointLoaderSimple"] = dict(
+        input=dict(
+            required=dict(
+                ckpt_name=(
+                    [options, {"options": ["other"]}]
+                    if options == "COMBO"
+                    else [options]
+                )
+            )
+        ),
+        input_order=dict(required=["ckpt_name"]),
+        output=["MODEL"],
+    )
+    catalog["GLIGENLoader"] = {"input": {"optional": {}}, "output": []}
+    catalog["Sink"] = dict(
+        input=dict(required=dict(model=["MODEL"])),
+        input_order=dict(required=["model"]),
+        output=[],
+        output_node=True,
+    )
+    script.extend(
+        [
+            (GET, 200, json.dumps(graph).encode()),
+            (INFO, 200, json.dumps(catalog).encode()),
+            ("GET /comfy/models/checkpoints", 200, b'["other.safetensors"]'),
+        ]
+    )
+    with pytest.raises(ModelError, match="Missing.*checkpoints/missing.safetensors"):
+        generate(tmp_path, client, "example.json")

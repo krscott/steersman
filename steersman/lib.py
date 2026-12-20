@@ -46,6 +46,7 @@ from steersman.generation import (
     save_batch,
     upload,
 )
+from steersman.model_files import ModelError, preflight
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
 from steersman.replay import Approval, authorized_image, plan
 
@@ -395,7 +396,9 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
     )
 
 
-def create_app(directory: Path, client: ComfyUI) -> FastAPI:
+def create_app(
+    directory: Path, client: ComfyUI, *, models_dir: Path | None = None
+) -> FastAPI:
     directory = directory.resolve(strict=True)
     app = FastAPI(openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
@@ -559,6 +562,19 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
         finally:
             busy.release()
 
+    def check_models(
+        output: Output, *, replay: bool, sinks: set[str] | None = None
+    ) -> None:
+        try:
+            preflight(client, output, models_dir, replay=replay, sinks=sinks)
+        except ModelError as error:
+            status = (
+                "This step was not submitted. Completed restores are kept."
+                if replay
+                else "Nothing submitted."
+            )
+            raise HTTPException(409, f"{error} {status}") from None
+
     @contextmanager
     def submit(prompt: Document, *, replay: bool) -> Generator[Submission]:
         submission: Submission | None = None
@@ -704,6 +720,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                     node: authorized_image(a, accepted)
                     for node, a in step.inputs.items()
                 }
+                check_models(output, replay=True)
                 for node, source in selected.items():
                     try:
                         client.upload_image(source.name, source.data)
@@ -783,6 +800,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                 raise HTTPException(
                     422, "Choose a local image for each media field. Nothing submitted."
                 )
+            check_models(output, replay=False, sinks=resolved.sinks)
             try:
                 upload(client, resolved.workflow, output, selected)
             except (ValueError, httpx.HTTPError):
