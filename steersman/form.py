@@ -19,7 +19,7 @@ class FormField(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     key: Text
-    kind: Literal["text", "integer", "number", "boolean"]
+    kind: Literal["text", "integer", "number", "boolean", "media"]
     node_id: NodeId
     input: Text
 
@@ -35,6 +35,8 @@ class Form(BaseModel):
         keys: set[str] = set()
         targets: set[tuple[str, str]] = set()
         for field in self.fields:
+            if field.kind == "media" and field.input != "image":
+                raise ValueError("Media fields require LoadImage.image")
             if field.key in keys:
                 raise ValueError(f"Duplicate field key {field.key!r}")
             keys.add(field.key)
@@ -43,6 +45,10 @@ class Form(BaseModel):
                 raise ValueError(f"Multiple fields target {target!r}")
             targets.add(target)
         return self
+
+
+def media_fields(form: Form | None) -> list[FormField]:
+    return [f for f in form.fields if f.kind == "media"] if form else []
 
 
 class _Input(BaseModel):

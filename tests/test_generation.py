@@ -1,4 +1,6 @@
 import asyncio
+import base64
+import hashlib
 import json
 from functools import partial
 from io import BytesIO
@@ -1117,3 +1119,238 @@ def test_replay(
     assert {
         path: path.read_bytes() for path in tmp_path.rglob("*") if path.is_file()
     } == before | {target: png + b"changed"}
+
+
+def media_workflow(catalog: dict[str, Any]) -> dict[str, Any]:
+    graph: dict[str, Any] = json.loads(WORKFLOW.read_bytes())
+    node = graph["nodes"][0]
+    node.update(type="LoadImage", widgets_values=["gone.png", "image"])
+    graph["extra"] = dict(
+        steersman=dict(
+            version=1,
+            fields=[dict(key="photo", kind="media", node_id=2, input="image")],
+        )
+    )
+    catalog["LoadImage"] = dict(
+        input=dict(required=dict(image=[["other.png"], {"image_upload": True}])),
+        input_order=dict(required=["image"]),
+        output=["IMAGE", "MASK"],
+    )
+    return graph
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        [["gone.png"]],
+        [["gone.png"], {}],
+        [["NEW.PNG"], {"image_upload": True}],
+        [[], {"image_upload": True}],
+        ["COMBO", {"image_upload": True}],
+        ["COMBO", {"image_upload": True, "options": None}],
+        ["COMBO"],
+    ],
+)
+def test_media_export(catalog: dict[str, Any], spec: list[Any]) -> None:
+    graph = media_workflow(catalog)
+    catalog["LoadImage"]["input"]["required"]["image"] = spec
+    if len(spec) == 1 or not spec[1].get("image_upload"):
+        graph["nodes"][0]["widgets_values"] = ["gone.png"]
+    _, output = resolve(
+        graph, partial(export_with_catalog, catalog), {"photo": "new.png"}
+    )
+    assert output.resolved_inputs == {"photo": "new.png"}
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        [[], {"image_upload": True}],
+        [["z.png"], {"image_upload": True}],
+        ["COMBO", {"image_upload": True, "options": ["z.png"], "default": "z.png"}],
+    ],
+)
+@pytest.mark.parametrize(
+    "loader,widgets",
+    [("LoadImage", []), ("LoadImage", {"upload": "image"}), ("LoadImageMask", [])],
+)
+def test_no_invented_image_default(
+    catalog: dict[str, Any], spec: list[Any], loader: str, widgets: object
+) -> None:
+    graph = media_workflow(catalog)
+    catalog["LoadImage"]["input"]["required"]["image"] = spec
+    catalog[loader] = catalog["LoadImage"]
+    graph["nodes"].extend(
+        [
+            dict(
+                graph["nodes"][0],
+                type=loader,
+                id=10,
+                widgets_values=widgets,
+                outputs=[dict(name="IMAGE", type="IMAGE", links=[7])],
+            ),
+            dict(
+                graph["nodes"][2],
+                id=11,
+                inputs=[dict(name="images", type="IMAGE", link=7)],
+            ),
+        ]
+    )
+    graph["links"].append([7, 10, 0, 11, 0, "IMAGE"])
+    export = partial(export_with_catalog, catalog)
+    with pytest.raises(ValueError):
+        resolve(graph, export, {"photo": "new.png"})
+    graph["nodes"][3]["inputs"] = [dict(name="image", type="COMBO", link=8)]
+    graph["nodes"].append(
+        dict(
+            graph["nodes"][0],
+            id=12,
+            type="PrimitiveNode",
+            mode=4,
+            widgets_values=["explicit.png"],
+            outputs=[dict(name="COMBO", type="COMBO", links=[8])],
+        )
+    )
+    graph["links"].append([8, 12, 0, 10, 0, "COMBO"])
+    with pytest.raises(ValueError):
+        resolve(graph, export, {"photo": "new.png"})
+    graph["nodes"][-1]["mode"] = 0
+    _, output = resolve(graph, export, {"photo": "new.png"})
+    assert output.prompt["10"].inputs["image"] == "explicit.png"
+    graph["nodes"][-1]["widgets_values"] = [" "]
+    with pytest.raises(ValueError):
+        resolve(graph, export, {"photo": "new.png"})
+
+
+def test_source_images(
+    tmp_path: Path, catalog: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    graph = media_workflow(catalog)
+    graph["extra"]["steersman"]["fields"].append(
+        dict(key="width", kind="integer", node_id=7, input="width")
+    )
+    graph["nodes"][1]["widgets_values"] = dict(
+        upscale_method="area", width=160, height=120, crop="center", extension="keep"
+    )
+    graph["nodes"][0]["widgets_values"] = {
+        "image": "gone.png",
+        "upload": "image",
+        "extension": "keep",
+    }
+    png = image_bytes("PNG")
+    digest = hashlib.sha256(png).hexdigest()
+    name = f"steersman-{digest}.png"
+    posts: list[str] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        path = request.url.path
+        if request.method == "POST":
+            posts.append(path)
+        match path:
+            case "/userdata/workflows/example.json":
+                return httpx.Response(200, json=graph)
+            case "/userdata":
+                return httpx.Response(200, json=[])
+            case "/object_info":
+                return httpx.Response(200, json=catalog)
+            case "/upload/image":
+                assert png in request.content
+                assert f'name="image"; filename="{name}"'.encode() in request.content
+                return httpx.Response(
+                    200,
+                    json=dict(
+                        name=name if len(posts) > 1 else "unexpected.png",
+                        type="input",
+                        subfolder="",
+                    ),
+                )
+            case "/prompt":
+                assert (
+                    json.loads(request.content)["prompt"]["2"]["inputs"]["image"]
+                    == name
+                )
+                return httpx.Response(200, content=POST[2])
+            case "/history/mine":
+                return httpx.Response(200, content=history("output"))
+            case "/view":
+                return httpx.Response(200, content=png)
+            case _:
+                raise AssertionError(path)
+
+    async def check(client: ComfyUI) -> None:
+        origin = "http://127.0.0.1"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+            headers={"Origin": origin, "X-Steersman": "generate"},
+        ) as app:
+            form = (await app.get("/api/form?path=example.json")).json()
+            job = dict(
+                path=form["path"],
+                revision=form["revision"],
+                values={"photo": str(tmp_path / "private.png"), "width": "160"},
+            )
+            assert (await app.post("/api/generate", json=job)).status_code == 422
+            mpo = BytesIO()
+            Image.new("RGB", (3, 3)).save(
+                mpo, "MPO", save_all=True, append_images=[Image.new("RGB", (3, 3))]
+            )
+            job["uploads"] = {"photo": base64.b64encode(mpo.getvalue()).decode()}
+            assert (await app.post("/api/generate", json=job)).status_code == 422
+            assert not posts
+            job["uploads"] = {"photo": base64.b64encode(png).decode()}
+            assert (await app.post("/api/generate", json=job)).status_code == 502
+            assert posts == ["/upload/image"]
+            response = await app.post("/api/generate", json=job)
+            assert response.status_code == 200, response.text
+            item = response.json()[0]
+            copied = (
+                await app.get("/api/form", params={"path": item["source"]})
+            ).json()
+            assert copied["sources"] == {"photo": {"path": name, "sha256": digest}}
+            assert copied["fields"][0]["value"] == name
+            save = await app.post(
+                "/api/save",
+                headers={"X-Steersman": "save"},
+                json={
+                    **copied,
+                    "values": {"photo": "private/path.png", "width": "160"},
+                    "name": "Copy",
+                },
+            )
+            assert save.status_code == 422
+            assert posts == ["/upload/image", "/upload/image", "/prompt"]
+
+    with httpx.Client(
+        base_url="http://example.test", transport=httpx.MockTransport(handler)
+    ) as http:
+        client = ComfyUI(http)
+        asyncio.run(check(client))
+        (original,) = discover(tmp_path)
+        source = original.parent / name
+        assert source.read_bytes() == png
+        undecodable = tmp_path / "bad\udce9.png"
+        undecodable.write_bytes(png)
+        with pytest.raises(ValueError):
+            generate(tmp_path, client, "example.json", sources={"photo": undecodable})
+        assert posts == ["/upload/image", "/upload/image", "/prompt"]
+        (other,) = generate(tmp_path, client, "example.json", sources={"photo": source})
+        for path in (original, other):
+            assert json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][
+                "widgets_values"
+            ] == {"image": name, "upload": "image", "extension": "keep"}
+            output = parse_companion(
+                path.with_suffix(".json").read_bytes()
+            ).extra.steersman_output
+            assert output.resolved_inputs == {"photo": name, "width": 160}
+            assert output.prompt["7"].inputs["extension"] == "keep"
+            assert (
+                json.loads(path.with_suffix(".json").read_bytes())["nodes"][1][
+                    "widgets_values"
+                ]
+                == graph["nodes"][1]["widgets_values"]
+            )
+            assert output.sources["photo"].sha256 == digest
+            assert not Path(output.sources["photo"].path).is_absolute()
+            assert (path.parent / output.sources["photo"].path).resolve() == source

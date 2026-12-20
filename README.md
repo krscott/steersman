@@ -68,6 +68,26 @@ one tile. Completed images appear if they match the active filters. Closing the 
 submission. If the connection drops or saving fails, check ComfyUI history
 and reload the page for saved results before submitting again. Restart to discover partial batches.
 
+### Source images
+
+Expose a LoadImage node with a form field such as
+`{"key":"photo","kind":"media","node_id":2,"input":"image"}`.
+Set LoadImage and LoadImageMask filenames explicitly or supply them through active links.
+Uploads can change the first available filename. Choose a PNG, JPEG, GIF
+or WebP for each media field. **Generate** sends the
+whole file (including metadata) to ComfyUI under a SHA-256 based name.
+Uploads may remain on the server even if generation fails. Browsers hide
+local paths, so Steersman keeps one copy per distinct image in the batch.
+**Copy to Generator** requires a fresh selection and warns before uploading
+if the bytes differ from the companion. Save to ComfyUI keeps the recorded
+remote name even when a local image is selected.
+
+Python callers can pass `sources={"photo": Path("input.png")}` to
+`generate` to reference a file in place. Each companion records the path
+relative to its directory (absolute across drives) and SHA-256 by field key
+in `extra.steersman_output.sources`. These paths are descriptive only.
+Replay still needs the recorded files on ComfyUI.
+
 ## Replay
 
 Open a missing image and choose **Replay to restore original**. Only replay
@@ -272,7 +292,7 @@ For example, add this property to the existing `extra` object in the
 ```
 
 Version 1 requires a nonempty ordered list. Each field has a unique,
-nonblank key, a kind (`text`, `integer`, `number` or `boolean`) and a unique
+nonblank key, a kind (`text`, `integer`, `number`, `media` or `boolean`) and a unique
 pair of node ID and nonblank input name. All four properties are required.
 Unknown properties inside the annotation are errors. Integer and string IDs
 such as `7` and `"7"` identify the same node. Each target must match exactly
@@ -288,7 +308,7 @@ and exporter.
 
 Call `steersman.generation.generate(project, client, workflow, overrides=values)`
 with a project directory, an open ComfyUI client and a saved workflow path.
-Omit overrides to use saved settings. The default exporter fetches the
+Omit overrides to use saved settings. Media fields still require explicit `sources`. The default exporter fetches the
 target's `/object_info`, applies named form edits and converts the edited
 graph to a prompt. Positional widgets need the server's `input_order`.
 If the server lists more editable widgets than the workflow saves,

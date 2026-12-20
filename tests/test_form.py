@@ -65,6 +65,15 @@ def test_invalid_field(
         read_form(graph)
 
 
+@pytest.mark.parametrize("inputs", [("other", "image"), ("image", "other")])
+def test_media_targets(graph: dict[str, Any], inputs: tuple[str, str]) -> None:
+    graph["nodes"][0]["type"] = "LoadImage"
+    fields = [dict(key=name, kind="media", node_id=2, input=name) for name in inputs]
+    graph["extra"]["steersman"] = dict(version=1, fields=fields)
+    with pytest.raises(ValueError, match="Media fields require"):
+        read_form(graph)
+
+
 def test_conflicts(graph: dict[str, Any], field: dict[str, Any]) -> None:
     fields = [field, field | dict(input="height")]
     graph["extra"]["steersman"] = dict(version=1, fields=fields)

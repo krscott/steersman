@@ -2,6 +2,7 @@
 
 import logging
 import sys
+from copy import deepcopy
 from dataclasses import dataclass
 from importlib import import_module
 from importlib.metadata import version
@@ -10,7 +11,7 @@ from typing import Any, cast
 
 from steersman.comfyui import ComfyUI, Document
 from steersman.companion import ModelReference
-from steersman.form import Form
+from steersman.form import Form, media_fields
 
 # The upstream modules lack type stubs. Keep their dynamic API at this boundary.
 _engine = import_module("comfy_cli.cql.engine")
@@ -215,6 +216,35 @@ def export_with_catalog(
 ) -> Export:
     try:
         info = _engine.migrate_default_input(raw)
+        media = {str(f.node_id): f for f in media_fields(form)}
+        named_images: dict[int, Document] = {}
+        loaders = ("LoadImage", "LoadImageMask")
+        if media:
+            info = info.copy()
+            # An upload can change the first available filename. Resolve every
+            # image from the graph without catalog defaults or case folding.
+            for loader in loaders:
+                if loader not in info:
+                    continue
+                info[loader] = deepcopy(info[loader])
+                spec = info[loader]["input"]["required"]["image"]
+                if isinstance(spec[0], list):
+                    spec[0] = "COMBO"
+                if len(spec) > 1:
+                    spec[1].pop("options", None)
+                    spec[1].pop("default", None)
+            for index, node in enumerate(cast(Any, workflow)["nodes"]):
+                field = media.get(str(node["id"]))
+                if not field:
+                    continue
+                if node["type"] != "LoadImage":
+                    raise _InvalidWorkflow("Media fields require LoadImage.image")
+                if field.key in overrides and isinstance(
+                    node.get("widgets_values"), dict
+                ):
+                    named_images[index] = node["widgets_values"] | {
+                        "image": overrides[field.key]
+                    }
         graph = _engine.Graph.from_object_info(info)
         _check_layout(graph, info, workflow)
         for definition in (
@@ -248,7 +278,20 @@ def export_with_catalog(
             raise _InvalidWorkflow(
                 "Check form values against the target widget options."
             )
+        # apply_slots can flatten named widgets and discard extension keys.
+        for index, values in named_images.items():
+            edited["nodes"][index]["widgets_values"] = values
         prompt = _converter.convert_ui_to_api(_conversion_graph(edited), info)
+        if media:
+            for step in prompt.values():
+                if step["class_type"] in loaders:
+                    image = step["inputs"].get("image")
+                    if not isinstance(image, list) and not (
+                        isinstance(image, str) and image.strip()
+                    ):
+                        raise _InvalidWorkflow(
+                            "Choose an image for every image loader in ComfyUI."
+                        )
         if not prompt or not graph.validate_workflow(prompt)["valid"]:
             raise _InvalidWorkflow(
                 "Invalid prompt. Check installed nodes, links and widget values in ComfyUI."
