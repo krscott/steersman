@@ -464,7 +464,10 @@
       {#if noticeText}
         <div class="notice" role="alert">
           {noticeText}
-          <button onclick={() => noticeText = ''}>Dismiss</button>
+          <button onclick={() => {
+            noticeText = ''
+            if (!viewer?.open) detailsToggle?.focus({preventScroll: true})
+          }}>Dismiss</button>
         </div>
       {/if}
     {/snippet}
@@ -545,7 +548,7 @@
     <p>Open a project with Steersman companion files for PNG, JPEG, GIF or WebP images.</p>
   {/if}
   </div>
-  <aside class="details" aria-label="Image details" class:expanded>
+  <aside tabindex="-1" class="details" aria-label="Image details" class:expanded>
     <button class="toggle" bind:this={detailsToggle} aria-expanded={expanded} aria-controls="inspector" onclick={() => expanded = !expanded}>
       Details {expanded ? '−' : '+'}
     </button>
@@ -709,6 +712,7 @@
   @media (width < 68rem) {
     :global(html):not(:has(.details:focus-within)) { scroll-padding-bottom: 4rem }
     :global(html):has(.details.expanded:not(:focus-within)) { scroll-padding-bottom: 45dvh }
+    .gallery > .notice { position: fixed; inset: 0 0 auto; max-height: 30dvh; overflow: auto }
     .workspace { display: flex; flex-direction: column }
     .gallery { flex: 1 }
     .details, .details.expanded { align-self: stretch; top: auto; bottom: 0; width: auto; border: 0; border-top: 1px solid #32383f }
