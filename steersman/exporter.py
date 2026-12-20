@@ -12,6 +12,7 @@ from typing import Any, cast
 from steersman.comfyui import ComfyUI, Document
 from steersman.companion import ModelReference
 from steersman.form import Form, media_fields
+from steersman.model_files import MODEL_LOADERS, output_classes
 
 # The upstream modules lack type stubs. Keep their dynamic API at this boundary.
 _engine = import_module("comfy_cli.cql.engine")
@@ -25,6 +26,7 @@ class Export:
     prompt: Document
     models: list[ModelReference]
     versions: dict[str, str]
+    sinks: set[str] | None = None
 
 
 class _InvalidWorkflow(ValueError):
@@ -219,20 +221,26 @@ def export_with_catalog(
         media = {str(f.node_id): f for f in media_fields(form)}
         named_images: dict[int, Document] = {}
         loaders = ("LoadImage", "LoadImageMask")
+        # Resolve filenames literally. The live catalog can omit missing
+        # models or change image defaults after an upload.
+        filenames = {kind: spec[1:] for kind, spec in MODEL_LOADERS.items()}
         if media:
-            info = info.copy()
-            # An upload can change the first available filename. Resolve every
-            # image from the graph without catalog defaults or case folding.
-            for loader in loaders:
-                if loader not in info:
+            filenames.update({kind: ("image",) for kind in loaders})
+        info = info.copy()
+        for kind, fields in filenames.items():
+            if kind not in info:
+                continue
+            info[kind] = deepcopy(info[kind])
+            for field_name in fields:
+                spec = info[kind].get("input", {}).get("required", {}).get(field_name)
+                if not spec:
                     continue
-                info[loader] = deepcopy(info[loader])
-                spec = info[loader]["input"]["required"]["image"]
                 if isinstance(spec[0], list):
                     spec[0] = "COMBO"
                 if len(spec) > 1:
                     spec[1].pop("options", None)
                     spec[1].pop("default", None)
+        if media:
             for index, node in enumerate(cast(Any, workflow)["nodes"]):
                 field = media.get(str(node["id"]))
                 if not field:
@@ -300,7 +308,9 @@ def export_with_catalog(
         frontend = edited.get("extra", {}).get("frontendVersion")
         if frontend:
             versions["frontend"] = frontend
-        return Export(edited, prompt, _models(edited, prompt), versions)
+        return Export(
+            edited, prompt, _models(edited, prompt), versions, output_classes(raw)
+        )
     except _InvalidWorkflow:
         raise
     except ImportError:

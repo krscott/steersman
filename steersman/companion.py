@@ -16,6 +16,8 @@ from pydantic import (
     model_validator,
 )
 
+from steersman.registry import Digest, ModelName
+
 
 def _media_suffix(suffix: str) -> str:
     if suffix.lower() == ".json":
@@ -36,6 +38,11 @@ class _Record(BaseModel):
     model_config = ConfigDict(
         strict=True, extra="forbid", allow_inf_nan=False, hide_input_in_errors=True
     )
+
+
+class ModelPin(_Record):
+    model: ModelName
+    sha256: Digest
 
 
 class ModelReference(_Record):
@@ -72,6 +79,9 @@ class Output(_Record):
     seed: Annotated[int, Field(ge=0)] | None
     prompt: dict[Text, PromptNode] = Field(min_length=1)
     models: list[ModelReference]
+    model_pins: list[ModelPin] = Field(
+        default_factory=list[ModelPin], exclude_if=lambda pins: not pins
+    )
     versions: dict[Text, Text] = Field(default_factory=dict)
     tags: list[Text]
     favorite: bool

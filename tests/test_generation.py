@@ -18,6 +18,7 @@ from steersman.exporter import export_with_catalog, export_workflow
 from steersman.form import Form, read_form
 from steersman.generation import Export, generate, resolve
 from steersman.lib import create_app
+from steersman.model_files import ModelError, preflight
 from steersman.project import discover
 
 type Server = tuple[ComfyUI, list[tuple[str, int, bytes]]]
@@ -1354,3 +1355,128 @@ def test_source_images(
             assert output.sources["photo"].sha256 == digest
             assert not Path(output.sources["photo"].path).is_absolute()
             assert (path.parent / output.sources["photo"].path).resolve() == source
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="Linux model tree")
+def test_model_preflight(
+    server: Server,
+    expected_prompt: Document,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    client, script = server
+    expected_prompt["17"] = {"class_type": "Sink", "inputs": {"model": ["15", 0]}}
+    expected_prompt["18"] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "unused"},
+    }
+    expected_prompt["15"] = {
+        "class_type": "CheckpointLoaderSimple",
+        "inputs": {"ckpt_name": "test.safetensors"},
+    }
+    expected_prompt["16"] = {"class_type": "Custom", "inputs": {"ckpt_name": "ignored"}}
+
+    def export(saved: Document, form: Form | None, values: Document) -> Export:
+        return Export(saved, expected_prompt, [], {})
+
+    graph = (GET, 200, WORKFLOW.read_bytes())
+    listing = "GET /comfy/models/checkpoints"
+    found = (listing, 200, b'["test.safetensors"]')
+    info = (INFO, 200, b'{"Sink":{"output_node":true}}')
+    script.extend([graph, info, (listing, 200, b"[]")])
+    with pytest.raises(ModelError, match="Missing.*test.safetensors"):
+        generate(tmp_path, client, "example.json", export)
+    file = tmp_path / "checkpoints/test.safetensors"
+    file.parent.mkdir()
+    file.write_bytes(b"one")
+    script.extend(
+        [
+            graph,
+            info,
+            found,
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", image_bytes("PNG")),
+        ]
+    )
+    (original,) = generate(
+        tmp_path, client, "example.json", export, models_dir=tmp_path
+    )
+    output = parse_companion(
+        original.with_suffix(".json").read_bytes()
+    ).extra.steersman_output
+    assert [pin.sha256 for pin in output.model_pins] == [
+        hashlib.sha256(b"one").hexdigest()
+    ]
+    with pytest.raises(ModelError, match="models-dir"):
+        preflight(client, output, None, replay=True)
+    script.append((INFO, 200, b"{}"))
+    with pytest.raises(ModelError, match="output nodes"):
+        preflight(client, output, tmp_path, replay=True)
+    script.extend([info, found, info, found, info, found])
+    preflight(client, output, tmp_path, replay=True)
+    file.write_bytes(b"two")
+    with pytest.raises(ModelError, match="Wrong model"):
+        preflight(client, output, tmp_path, replay=True)
+    output.model_pins = []
+    preflight(client, output, None, replay=True)
+
+
+@pytest.mark.parametrize(
+    "options", [[], ["other.safetensors"], ["MISSING.safetensors"], "COMBO"]
+)
+def test_missing_checkpoint_export(
+    server: Server, tmp_path: Path, catalog: dict[str, Any], options: list[str] | str
+) -> None:
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["nodes"].extend(
+        [
+            dict(
+                id=10,
+                type="CheckpointLoaderSimple",
+                widgets_values=["missing.safetensors"],
+                properties={},
+                outputs=[dict(name="MODEL", type="MODEL", links=[7])],
+            ),
+            dict(
+                id=11,
+                type="Sink",
+                inputs=[dict(name="model", type="MODEL", link=7)],
+                properties={},
+            ),
+        ]
+    )
+    for node in graph["nodes"][-2:]:
+        node.update(pos=[0, 0], size=[100, 100], flags={}, order=node["id"], mode=0)
+    graph["links"].append([7, 10, 0, 11, 0, "MODEL"])
+    catalog["CheckpointLoaderSimple"] = dict(
+        input=dict(
+            required=dict(
+                ckpt_name=(
+                    [options, {"options": ["other"]}]
+                    if options == "COMBO"
+                    else [options]
+                )
+            )
+        ),
+        input_order=dict(required=["ckpt_name"]),
+        output=["MODEL"],
+    )
+    catalog["GLIGENLoader"] = {"input": {"optional": {}}, "output": []}
+    catalog["Sink"] = dict(
+        input=dict(required=dict(model=["MODEL"])),
+        input_order=dict(required=["model"]),
+        output=[],
+        output_node=True,
+    )
+    script.extend(
+        [
+            (GET, 200, json.dumps(graph).encode()),
+            (INFO, 200, json.dumps(catalog).encode()),
+            ("GET /comfy/models/checkpoints", 200, b'["other.safetensors"]'),
+        ]
+    )
+    with pytest.raises(ModelError, match="Missing.*checkpoints/missing.safetensors"):
+        generate(tmp_path, client, "example.json")
