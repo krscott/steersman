@@ -66,9 +66,7 @@
       }
       const focused = document.activeElement
       const position = visible.indexOf(item)
-      Object.assign(item, result)
-      if (result.original && failure?.item === item) failure = undefined
-      if (result.original && review?.item === item) review = undefined
+      updateImage(item, result)
       await tick()
       if (focused?.matches('button.tile') && !focused.isConnected && document.activeElement === document.body) {
         focusResult(position)
@@ -115,8 +113,14 @@
   type Approval = {consumer: string, field: string, path: string, expected: string, actual: string | null, restore: boolean}
   let review = $state<{item: GalleryImage, accepted: Approval[], pending: Approval[]}>()
 
+  function updateImage(item: GalleryImage, result: GalleryImage) {
+    Object.assign(item, result)
+    if (result.original && failure?.item === item) failure = undefined
+    if (result.original && review?.item === item) review = undefined
+  }
+
   function quoted(value: string) {
-    return JSON.stringify(value).replace(/[\p{Default_Ignorable_Code_Point}\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu,
+    return JSON.stringify(value).replace(/[^ -~]/gu,
       char => '\\u{' + char.codePointAt(0)!.toString(16) + '}')
   }
 
@@ -131,7 +135,7 @@
         body: JSON.stringify(accepted)
       })
       const result = await response.json()
-      if (response.ok) Object.assign(item, result)
+      if (response.ok) updateImage(item, result)
       else if (response.status === 428) review = {item, accepted, pending: result.detail}
       else failure = {item, message: result.detail}
       if (accepted.some(input => input.restore)) {
@@ -143,7 +147,7 @@
           const current = new Map(images.map(image => [image.source, image]))
           for (const updated of snapshot.images) {
             const image = current.get(updated.source)
-            if (image) Object.assign(image, updated)
+            if (image) updateImage(image, updated)
           }
         } catch {
           noticeText = 'Couldn’t refresh source images. Reload the gallery to check completed restores.'
