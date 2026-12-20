@@ -19,6 +19,7 @@
       })
       const result = await response.json()
       if (!response.ok) {
+        if (response.status === 404) await load()
         trashError = result.detail
         return
       }
@@ -41,7 +42,16 @@
     const response = await fetch('/api/project', {cache: 'no-store'})
     if (!response.ok) throw new Error(response.statusText)
     const data = await response.json()
-    images = data.images
+    const current = new Map(images.map(image => [image.source, image]))
+    images = data.images.map((updated: GalleryImage) => {
+      const item = current.get(updated.source)
+      if (!item) return updated
+      updateImage(item, updated)
+      return item
+    })
+    selected = selected.filter(item => images.includes(item))
+    if (review && !images.includes(review.item)) review = undefined
+    if (failure && !images.includes(failure.item)) failure = undefined
     trash = data.trash
     return data.name
   }
@@ -114,14 +124,17 @@
         confirmation?.close()
         viewer?.close()
         browsing = []
-        trash = result
         const position = visible.findIndex(item => items.includes(item))
+        const tokens = new Set(result.map((entry: TrashItem) => entry.token))
+        const restoredElsewhere = trash.some(entry => !tokens.has(entry.token))
+        trash = result
         const removed = new Set(trash.map(item => item.source))
         images = images.filter(item => !removed.has(item.source))
         if (review && removed.has(review.item.source)) review = undefined
         if (failure && removed.has(failure.item.source)) failure = undefined
         selecting = false
         selected = []
+        if (restoredElsewhere) await load()
         deleting = false
         await tick()
         if (visible.length) focusResult(Math.max(0, position))

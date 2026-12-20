@@ -913,7 +913,9 @@ def test_trash(
                             )
                             original.unlink()
                         assert (await api.post(undo)).status_code == 200
-                        assert (await api.post(undo)).status_code == 409
+                        stale = await api.post(undo)
+                        assert stale.status_code == 404
+                        assert "no longer in Trash" in stale.json()["detail"]
                         assert (
                             await api.post("/api/undo/" + removed["token"])
                         ).status_code == 200

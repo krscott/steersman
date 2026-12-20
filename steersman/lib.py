@@ -919,10 +919,14 @@ def create_app(
     @app.post("/api/undo/{token}")
     def undo(request: Request, token: str) -> GalleryImage:
         with reserve(request, "undo"):
+            if token not in trash:
+                raise HTTPException(
+                    404, "This entry is no longer in Trash. Check the gallery."
+                )
+            move, item = trash[token]
             try:
-                move, item = trash[token]
                 target = move.move(directory, undo=True)
-            except (KeyError, OSError, ValueError):
+            except (OSError, ValueError):
                 raise HTTPException(
                     409,
                     "Cannot undo. Check for conflicts or changed files. Recover from .steersman-trash before stopping the server.",
