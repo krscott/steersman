@@ -30,9 +30,17 @@ tab saved first, reload. Restart to rescan after external edits.
 
 ### Delete and Undo
 
-Choose **Select**, toggle tiles with Space or a click, then click **Delete** or
-press the Delete key. Selections survive filter changes, including hidden
-items. In the viewer, Delete moves only the current image. Anyone with server
+Click a tile to select just that image. Ctrl-click or Cmd-click toggles it.
+Shift-click selects a range in the filtered gallery. **Select** makes taps
+toggle images until you turn it off to clear the selection. Space toggles
+a focused tile and Shift+Space selects a range.
+
+Double-click, press Enter on a tile, or select one image and choose **Open**.
+The viewer selects the current image as you browse.
+
+Click **Delete** or press the Delete key. Gallery deletion is disabled while
+any selection is hidden by filters. In the viewer, Delete moves only the
+current image. Anyone with server
 access can move outputs to **Trash**, including favorites and missing originals.
 
 Only a risk to another output’s Replay prompts for confirmation. Warnings follow
