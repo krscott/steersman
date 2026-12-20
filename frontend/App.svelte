@@ -314,6 +314,7 @@
 
   async function replay(item: GalleryImage, accepted: Approval[] = []) {
     if (pending || replaying || !item.replay) return
+    detailsToggle?.focus({preventScroll: true})
     failure = undefined
     review = undefined
     replaying = item
@@ -524,7 +525,7 @@
     <dialog onclose={() => { if (!viewer?.open) closeViewer() }} bind:this={viewer} oncancel={event => { if (deleting) event.preventDefault() }} aria-label="Image viewer">
       <nav>
         <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
-        <small>{index + 1} / {browsing.length}</small>
+        <small aria-live="polite">{index + 1} / {browsing.length}</small>
         <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <small>Undo in Trash until the server stops.</small>
         <button class="danger" aria-disabled={locked} onclick={() => remove([browsing[index]])}>Delete</button>
@@ -573,7 +574,7 @@
                     {/if}
                   {/each}
                 </div>
-                <button onclick={() => review = undefined}>Cancel</button>
+                <button onclick={() => { detailsToggle?.focus({preventScroll: true}); review = undefined }}>Cancel</button>
                 <button class="replay" disabled={busy || locked} onclick={() => replay(item, [...request.accepted, ...request.pending])}>
                   {changed ? 'Use changed source' : 'Approve and replay'}
                 </button>
@@ -706,8 +707,8 @@
   #inspector:not([hidden]) { display: grid; grid-template-rows: minmax(0,1fr); flex: 1 }
   section, #inspector > p { overflow: auto; padding: .5rem }
   @media (width < 68rem) {
-    :global(html) { scroll-padding-bottom: 4rem }
-    :global(html):has(.details.expanded) { scroll-padding-bottom: 45dvh }
+    :global(html):not(:has(.details:focus-within)) { scroll-padding-bottom: 4rem }
+    :global(html):has(.details.expanded:not(:focus-within)) { scroll-padding-bottom: 45dvh }
     .workspace { display: flex; flex-direction: column }
     .gallery { flex: 1 }
     .details, .details.expanded { align-self: stretch; top: auto; bottom: 0; width: auto; border: 0; border-top: 1px solid #32383f }
