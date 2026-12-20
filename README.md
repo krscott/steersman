@@ -51,7 +51,8 @@ filesystem. A failed move can leave files in either or both locations.
 After an interruption, inspect the reserved `.steersman-trash` directory
 before running GC. Each output’s folder mirrors its project paths. Recover
 files manually to their corresponding locations without overwriting existing
-files. Later servers ignore old folders and never empty them.
+files. Later servers ignore old folders and never empty them. After Undo,
+reopen the project before GC to refresh preview timestamps.
 
 ## Generator
 

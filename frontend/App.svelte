@@ -22,7 +22,9 @@
         trashError = result.detail
         return
       }
-      images = [result, ...images]
+      const current = images.find(image => image.source === result.source)
+      if (current) updateImage(current, result)
+      else images = [result, ...images]
       trash = trash.filter(other => other !== item)
       deleting = false
       await tick()

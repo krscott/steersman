@@ -8,6 +8,7 @@ from dataclasses import dataclass
 from os import fstat, stat_result
 from pathlib import Path
 from tempfile import NamedTemporaryFile
+from typing import Literal
 
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
@@ -130,9 +131,13 @@ def _preview(
 
 
 def discover(
-    root: Path, *, batch: Path | None = None, read_only: bool = False
+    root: Path,
+    *,
+    batch: Path | None = None,
+    mode: Literal["gallery", "gc", "dependencies"] = "gallery",
 ) -> dict[Path, Entry]:
     """Index by expected original path, even when the original is missing."""
+    read_only = mode != "gallery"
     start = batch or root
     if not stat.S_ISDIR(start.lstat().st_mode):
         raise NotADirectoryError(start)
@@ -169,7 +174,7 @@ def discover(
                     raise
                 if read_only:
                     raise ValueError(
-                        f"Cannot verify dependencies. Check malformed companion {path}"
+                        f"Cannot verify dependencies. Check invalid or nonregular JSON {str(path.relative_to(root))!r}."
                     ) from error
                 _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
@@ -189,6 +194,10 @@ def discover(
                 metadata,
                 hashlib.sha256(data).digest(),
                 source,
-                _preview(root, original, output, source, read_only=read_only),
+                (
+                    None
+                    if mode == "dependencies"
+                    else _preview(root, original, output, source, read_only=read_only)
+                ),
             )
     return index

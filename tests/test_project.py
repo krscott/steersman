@@ -320,6 +320,7 @@ def test_gallery_metadata(
         "hardlinks",
         "preview-backup",
         "registration",
+        "invalid-json",
         "missing",
     ],
 )
@@ -356,8 +357,8 @@ def test_delete(
         snapshot = discover(tmp_path)
         preview.write_bytes(b"unrelated")
 
-        def replaced(directory: Path, *, read_only: bool = False) -> dict[Path, Entry]:
-            return discover(directory, read_only=True) if read_only else snapshot
+        def replaced(directory: Path) -> dict[Path, Entry]:
+            return snapshot
 
         monkeypatch.setattr("steersman.lib.discover", replaced)
     origin = "http://127.0.0.1"
@@ -378,6 +379,12 @@ def test_delete(
                 assert (
                     await app.post(url, json=dict(selected=selected * 2))
                 ).status_code == 409
+                if change == "invalid-json":
+                    (tmp_path / "notes.json").write_text("{")
+                    failure = await app.post(url, json=body)
+                    assert failure.status_code == 409
+                    assert "notes.json" in failure.json()["detail"]
+                    return
                 response = await app.post(url, json=body)
                 if change == "registration":
                     assert response.status_code == 409
@@ -861,7 +868,7 @@ def test_trash(
                         not snapshot["images"] and snapshot["trash"] == response.json()
                     )
                     assert not discover(root)
-                    assert not discover(root, read_only=True)
+                    assert not discover(root, mode="gc")
                     assert "source.png" not in gc_cli("--budget-bytes", "0")
                     entry = snapshot["trash"][1]
                     folder = trash / entry["token"]

@@ -180,7 +180,10 @@ def review(
     def label(path: Path) -> str:
         return str(path.relative_to(root)).encode().decode()
 
-    index = discover(root, read_only=True)
+    try:
+        index = discover(root, mode="dependencies")
+    except ValueError as error:
+        raise HTTPException(409, str(error)) from None
     inputs = {item.target.path: item.inputs for item in trash}
     consumers: dict[Path, set[Path]] = {}
     for path, entry in index.items():
