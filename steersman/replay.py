@@ -49,6 +49,7 @@ def plan(
         inputs: dict[str, Approval] = {}
         if output.sources:
             try:
+                str(path).encode("utf-8")
                 fields = media_fields(read_form(record.model_dump(by_alias=True)))
                 if {f.key for f in fields} != output.sources.keys():
                     raise ValueError
@@ -74,6 +75,10 @@ def plan(
                         expected=source.sha256,
                         restore=restore,
                     )
+            except UnicodeError:
+                raise HTTPException(
+                    409, "Rename project paths to valid UTF-8 and restart to rescan."
+                ) from None
             except (KeyError, ValueError, OSError):
                 raise HTTPException(
                     409,
@@ -99,16 +104,17 @@ def read_image(path: Path) -> Source:
             for part in path.parents[::-1]:
                 parent = os.open(
                     part.name or part.anchor,
-                    os.O_DIRECTORY | os.O_NOFOLLOW,
+                    getattr(os, "O_PATH", 0) | os.O_DIRECTORY | os.O_NOFOLLOW,
                     dir_fd=parent,
                 )
                 stack.callback(os.close, parent)
             fd = os.open(
                 path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
             )
-            with os.fdopen(fd, "rb") as stream:
-                if not stat.S_ISREG(os.fstat(fd).st_mode):
-                    raise ValueError
+            stack.callback(os.close, fd)
+            if not stat.S_ISREG(os.fstat(fd).st_mode):
+                raise ValueError
+            with os.fdopen(fd, "rb", closefd=False) as stream:
                 return Source.image(stream.read())
     except Exception:
         raise HTTPException(

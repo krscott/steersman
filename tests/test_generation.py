@@ -1409,11 +1409,12 @@ def test_recursive_replay(
         record = json.loads(companion.read_bytes())
         source = record["extra"]["steersman_output"]["sources"]["photo"]
         origin = "http://127.0.0.1"
+        monkeypatch.chdir(tmp_path)
         for dependency in (target, external):
             source["path"] = str(dependency)
             companion.write_text(json.dumps(record))
             async with httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=create_app(project, client)),
+                transport=httpx.ASGITransport(app=create_app(Path("project"), client)),
                 base_url=origin,
                 headers={"Origin": origin, "X-Steersman": "replay"},
             ) as app:

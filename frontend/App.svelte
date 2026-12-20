@@ -36,14 +36,14 @@
   let draft = $state('')
   let saving = $state(false)
   let replaying = $state<GalleryImage>()
-  let saveError = $state('')
+  let noticeText = $state('')
 
   const locked = $derived(saving || !!pending || !!replaying)
 
   async function save(item: GalleryImage, favorite: boolean, tags: string[]) {
     if (locked) return
     saving = true
-    saveError = ''
+    noticeText = ''
     try {
       const response = await fetch('/api/metadata/' + item.source, {
         method: 'POST', redirect: 'error',
@@ -53,7 +53,7 @@
       const result = await response.json()
       if (!response.ok) {
         const message = typeof result.detail === 'string' ? result.detail : 'Check your tags and try again.'
-        saveError = `Couldn’t save ${item.name}. ${message}`
+        noticeText = `Couldn’t save ${item.name}. ${message}`
         return
       }
       if (browsing[index] === item && tags.length !== item.tags.length) {
@@ -73,7 +73,7 @@
         focusResult(position)
       }
     } catch {
-      saveError = `Couldn’t confirm save for ${item.name}. Reload the gallery to check.`
+      noticeText = `Couldn’t confirm save for ${item.name}. Reload the gallery to check.`
     } finally {
       saving = false
     }
@@ -98,6 +98,7 @@
   const badges = {
     missing: { label: 'Original missing', path: 'M3 3l18 18M8 3h11a2 2 0 0 1 2 2v11M3 8v11a2 2 0 0 0 2 2h11M3 17l5-5 4 4' },
     replaying: { label: 'Replaying…', path: 'M3 10a9 9 0 1 1 1 7M3 4v6h6' },
+    review: { label: 'Review sources', path: 'M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14M15 15l6 6' },
     failed: { label: 'Replay failed', path: 'M12 3 2 21h20ZM12 10v4m0 3v.1' },
     changed: { label: 'Restored file differs', path: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18ZM12 11v5m0-9v.1' }
   }
@@ -105,6 +106,7 @@
   function tileStatus(item: GalleryImage) {
     if (replaying === item) return badges.replaying
     if (failure?.item === item) return badges.failed
+    if (review?.item === item) return badges.review
     if (!item.original) return badges.missing
     return item.changed ? badges.changed : null
   }
@@ -126,12 +128,20 @@
       if (response.ok) Object.assign(item, result)
       else if (response.status === 428) review = {item, accepted, pending: result.detail}
       else failure = {item, message: result.detail}
-      // Upstream restores survive a later warning or failure.
-      const snapshot = await (await fetch('/api/project', {cache: 'no-store'})).json()
-      const current = new Map(images.map(image => [image.source, image]))
-      for (const updated of snapshot.images) {
-        const image = current.get(updated.source)
-        if (image) Object.assign(image, updated)
+      if (accepted.some(input => input.restore)) {
+        // Upstream restores survive a later warning or failure.
+        try {
+          const response = await fetch('/api/project', {cache: 'no-store'})
+          if (!response.ok) throw new Error(response.statusText)
+          const snapshot = await response.json()
+          const current = new Map(images.map(image => [image.source, image]))
+          for (const updated of snapshot.images) {
+            const image = current.get(updated.source)
+            if (image) Object.assign(image, updated)
+          }
+        } catch {
+          noticeText = 'Couldn’t refresh source images. Reload the gallery to check completed restores.'
+        }
       }
     } catch {
       failure = {item, message: 'Connection lost. Check ComfyUI history and reload the gallery before replaying again.'}
@@ -147,7 +157,6 @@
   function select(next: number) {
     if (next < 0 || next >= browsing.length) return
     draft = ''
-    review = undefined
     index = next
     viewer?.scrollTo(0, 0)
   }
@@ -194,15 +203,15 @@
         searchBox?.focus()
       }}>Clear</button>
     </div>
-    {#snippet saveNotice()}
-      {#if saveError}
+    {#snippet notice()}
+      {#if noticeText}
         <div class="notice" role="alert">
-          {saveError}
-          <button onclick={() => saveError = ''}>Dismiss</button>
+          {noticeText}
+          <button onclick={() => noticeText = ''}>Dismiss</button>
         </div>
       {/if}
     {/snippet}
-    {#if !browsing.length}{@render saveNotice()}{/if}
+    {#if !browsing.length}{@render notice()}{/if}
   {#if images.length || pending}
     {#if !visible.length && !pending}<p>No matching images. Clear filters to see all images.</p>{/if}
     <div class="grid" bind:this={grid}>
@@ -236,7 +245,7 @@
         <small aria-live="polite">{index + 1} / {browsing.length}</small>
         <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <button onclick={() => viewer?.close()}>Close</button>
-        {@render saveNotice()}
+        {@render notice()}
       </nav>
       {#if browsing.length}{#key browsing[index]}
         {@const item = browsing[index]}
@@ -244,7 +253,7 @@
           <Picture {...item} full />
           <section>
             <h2>{item.name}</h2>
-            <button disabled={busy || !!replaying || saving} onclick={() => {
+            <button disabled={busy || locked} onclick={() => {
               viewer?.close()
               generator?.copyFrom(item)
             }}>Copy to Generator</button>
@@ -271,7 +280,7 @@
                   {changed ? 'Use changed source' : 'Approve and replay'}
                 </button>
               {:else}
-              <button class="replay" disabled={busy || !!replaying || saving} onclick={() => replay(item)}>
+              <button class="replay" disabled={busy || locked} onclick={() => replay(item)}>
                 {replaying === item ? 'Replaying…' : 'Replay to restore original'}
               </button>
               {/if}

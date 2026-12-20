@@ -396,6 +396,7 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
 
 
 def create_app(directory: Path, client: ComfyUI) -> FastAPI:
+    directory = Path(os.path.abspath(directory))
     app = FastAPI(openapi_url=None)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
@@ -586,7 +587,7 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
         except ReplayMismatch as error:
             raise HTTPException(
                 409,
-                f"{error} Nothing restored. Check ComfyUI history and installed nodes.",
+                f"{error} Check ComfyUI history and installed nodes.",
             ) from None
         except ExecutionError as error:
             raise HTTPException(
@@ -712,7 +713,13 @@ def create_app(directory: Path, client: ComfyUI) -> FastAPI:
                             f"Could not confirm upload of {step.inputs[node].path}. Check ComfyUI inputs and connection.",
                         ) from None
                     output.prompt[node].inputs["image"] = source.name
-                restored = restore(path, gallery[path], step.record)
+                try:
+                    restored = restore(path, gallery[path], step.record)
+                except HTTPException as error:
+                    raise HTTPException(
+                        error.status_code,
+                        f"{gallery[path].name}: {error.detail} Completed restores are kept.",
+                    ) from None
                 if path == target:
                     return restored
             raise AssertionError("Replay plan missing target")
