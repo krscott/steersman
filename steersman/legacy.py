@@ -9,6 +9,7 @@ from pydantic import BaseModel, ConfigDict
 from steersman.companion import (
     Companion,
     ModelReference,
+    Object,
     Output,
     PromptNode,
     Text,
@@ -18,8 +19,20 @@ from steersman.companion import (
 )
 
 
+def _linked(inputs: Object, key: str, node: str, slot: int = 0) -> bool:
+    value = inputs.get(key)
+    return isinstance(value, list) and value == [node, slot] and type(value[1]) is int
+
+
 class LegacyWorkflow(Workflow04):
     """An in-memory projection. Never write it back as a native companion."""
+
+    @property
+    def dimensions(self) -> tuple[int, int]:
+        inputs = self.extra.steersman_output.resolved_inputs
+        width, height = inputs["width"], inputs["height"]
+        assert isinstance(width, int) and isinstance(height, int)
+        return width, height
 
 
 class _Request(BaseModel):
@@ -34,6 +47,16 @@ class _Request(BaseModel):
     expanded_prompt: Text | None = None
 
 
+class _Sampling(BaseModel):
+    model_config = ConfigDict(strict=True, allow_inf_nan=False)
+    seed: int
+    steps: int = Field(gt=0)
+    cfg: float = Field(ge=0)
+    sampler_name: Text
+    scheduler: Text
+    denoise: float = Field(ge=0, le=1)
+
+
 class _Generation(BaseModel):
     model_config = ConfigDict(strict=True)
     schema_version: int = Field(ge=1, le=1)
@@ -46,6 +69,7 @@ class _Generation(BaseModel):
     api_prompt: dict[str, PromptNode]
 
     def output(self, workflow_id: object) -> Output:
+        # The legacy writer assigned a workflow ID per generation.
         if "batch_id" in self.model_fields_set:
             if not self.batch_id:
                 raise ValueError("Invalid batch ID")
@@ -73,21 +97,53 @@ class _Generation(BaseModel):
             "8": "VAEDecode",
             "9": "SaveImage",
         }
-        if flux or request.model in {"anima-aesthetic", "anima-turbo"}:
+        separate = flux or request.model in {"anima-aesthetic", "anima-turbo"}
+        if separate:
+            loaders = [
+                ("4", "diffusion_models", "unet_name"),
+                ("10", "text_encoders", "clip_name"),
+                ("11", "vae", "vae_name"),
+            ]
             kinds.update({"4": "UNETLoader", "10": "CLIPLoader", "11": "VAELoader"})
         elif request.model in {"sdxl-base", "animagine-xl", "realvisxl"}:
             kinds["4"] = "CheckpointLoaderSimple"
+            loaders = [("4", "checkpoints", "ckpt_name")]
+        else:
+            raise ValueError("Unsupported legacy model")
         prompt = self.api_prompt
-        if "4" not in kinds or {k: n.class_type for k, n in prompt.items()} != kinds:
+        if {k: n.class_type for k, n in prompt.items()} != kinds:
             raise ValueError("Unsupported legacy prompt")
+        for key, folder, field in loaders:
+            name = prompt[key].inputs.get(field)
+            if (
+                not isinstance(name, str)
+                or not name.strip()
+                or f"{folder}/{name}" not in self.model_files
+            ):
+                raise ValueError("Legacy model list disagrees with loader")
         sampler = prompt["3"].inputs
         latent = prompt["5"].inputs
         if (
-            type(sampler.get("seed")) is not int
-            or sampler.get("seed") != request.seed
-            or sampler.get("latent_image") != ["5", 0]
-            or sampler.get("positive") != ["6", 0]
-            or sampler.get("negative") != ["7", 0]
+            _Sampling.model_validate(sampler).seed != request.seed
+            or not _linked(sampler, "model", "4")
+            or not _linked(sampler, "latent_image", "5")
+            or not _linked(sampler, "positive", "6")
+            or not _linked(sampler, "negative", "7")
+            or any(
+                not _linked(
+                    prompt[k].inputs,
+                    "clip",
+                    "10" if separate else "4",
+                    0 if separate else 1,
+                )
+                for k in ("6", "7")
+            )
+            or not _linked(
+                prompt["8"].inputs,
+                "vae",
+                "11" if separate else "4",
+                0 if separate else 2,
+            )
             or any(
                 type(latent.get(k)) is not int or latent[k] != v
                 for k, v in dict(
@@ -98,8 +154,8 @@ class _Generation(BaseModel):
             )
             or prompt["6"].inputs.get("text") != (caption or request.positive)
             or prompt["7"].inputs.get("text") != request.negative
-            or prompt["8"].inputs.get("samples") != ["3", 0]
-            or prompt["9"].inputs.get("images") != ["8", 0]
+            or not _linked(prompt["8"].inputs, "samples", "3")
+            or not _linked(prompt["9"].inputs, "images", "8")
         ):
             raise ValueError("Legacy request disagrees with frozen prompt")
         return Output(

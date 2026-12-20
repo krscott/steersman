@@ -187,15 +187,20 @@ def discover(
             original = path.with_suffix(output.original_suffix)
             try:
                 source = _stat(original)
-                if source and isinstance(record, LegacyWorkflow):
-                    if not stat.S_ISREG(source.st_mode):
-                        continue
-                    with original.open("rb") as stream:
-                        if stream.read(8) != b"\x89PNG\r\n\x1a\n":
-                            continue
                 if source and not stat.S_ISREG(source.st_mode):
+                    if isinstance(record, LegacyWorkflow):
+                        continue
                     source = None
-            except OSError as error:
+                if source and isinstance(record, LegacyWorkflow):
+                    with Image.open(original, formats=["PNG"]) as png:
+                        if png.size != record.dimensions:
+                            continue
+            except (
+                OSError,
+                ValueError,
+                SyntaxError,
+                Image.DecompressionBombError,
+            ) as error:
                 if read_only:
                     raise
                 if isinstance(record, LegacyWorkflow):

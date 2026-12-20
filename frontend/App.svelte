@@ -95,6 +95,7 @@
   let deleting = $state(false)
   let confirmation = $state<HTMLDialogElement>()
   const selection = $derived(new Set(selected))
+  const legacySelected = $derived(selected.some(item => item.legacy))
   const hidden = $derived(selected.length - visible.filter(item => selection.has(item)).length)
 
   const detail = $derived(selected.length === 1 && !hidden ? selected[0] : undefined)
@@ -466,9 +467,9 @@
         if (selecting) clearSelection()
         else selecting = true
       }}>{selecting ? 'Cancel selection' : 'Select'}</button>
-      <span role="status">{selected.length} selected · {hidden} hidden</span>
+      <span role="status">{selected.length} selected · {hidden} hidden{legacySelected ? " · Deselect legacy outputs to delete" : ""}</span>
       <button disabled={deleting || !detail} onclick={() => detail && show(visible.indexOf(detail))}>Open</button>
-      <button class="danger" aria-disabled={locked || !selected.length || selected.some(item => item.legacy)} onclick={() => remove(selected)}>Delete</button>
+      <button class="danger" aria-disabled={locked || !selected.length || legacySelected} onclick={() => remove(selected)}>Delete</button>
       <button bind:this={trashButton} disabled={deleting} onclick={() => {
         trashError = ''
         trashView?.showModal()

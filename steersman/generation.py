@@ -136,10 +136,12 @@ def _wait(submission: Submission, polls: int) -> Result:
     )
 
 
-def _suffix(data: bytes) -> str:
+def _suffix(data: bytes, dimensions: tuple[int, int] | None = None) -> str:
     suffixes = {"PNG": ".png", "JPEG": ".jpg", "WEBP": ".webp", "GIF": ".gif"}
     with Image.open(BytesIO(data), formats=list(suffixes)) as image:
         # Match the viewer’s integrity check. Pillow needs a fresh decoder after verify.
+        if dimensions and image.size != dimensions:
+            raise ReplayMismatch("Image dimensions disagree with the saved request.")
         image.verify()
     with Image.open(BytesIO(data), formats=list(suffixes)) as image:
         image.load()
@@ -230,7 +232,7 @@ def save_batch(
     copies: dict[str, bytes] | None = None,
     polls: int = 600,
 ) -> list[Path]:
-    files = _files(submission, polls)
+    files = _files(_completed(submission, polls))
     directory = project / output.batch_id
     originals: list[Path] = []
     output.batch_size = len(files)
@@ -261,7 +263,7 @@ def save_batch(
     return originals
 
 
-def _files(submission: Submission, polls: int) -> list[tuple[MediaFile, int]]:
+def _completed(submission: Submission, polls: int) -> Result:
     if submission.node_errors:
         raise RuntimeError(
             f"ComfyUI accepted prompt {submission.prompt_id} with node errors. "
@@ -272,6 +274,10 @@ def _files(submission: Submission, polls: int) -> list[tuple[MediaFile, int]]:
         raise ValueError(
             "ComfyUI returned an invalid output or temporary image reference"
         )
+    return result
+
+
+def _files(result: Result) -> list[tuple[MediaFile, int]]:
     files = [file for file in result.files if file.ref.type != "input"]
     # Execution order varies across branches. Keep each node's own image order.
     files.sort(key=lambda file: file.node_id)
@@ -294,20 +300,26 @@ class ReplayMismatch(ValueError):
 def replay_image(submission: Submission, record: Companion) -> bytes:
     output = record.extra.steersman_output
     identity = record.extra.steersman_result
-    files = _files(submission, 600)
+    result = _completed(submission, 600)
+    if isinstance(record, LegacyWorkflow):
+        images = result.outputs.get("9", {}).get("images")
+        if (
+            not isinstance(images, list)
+            or len(images) != output.batch_size
+            or any(f.node_id != "9" or f.ref.type != "output" for f in result.files)
+        ):
+            raise ReplayMismatch("Expected the saved image batch from node 9.")
+    files = _files(result)
     if len(files) != output.batch_size:
         raise ReplayMismatch(
             f"Expected {output.batch_size} images, received {len(files)}."
         )
-    if isinstance(record, LegacyWorkflow) and any(
-        f.node_id != "9" or f.ref.type != "output" for f, _ in files
-    ):
-        raise ReplayMismatch("Expected the saved image batch from node 9.")
     file, position = files[output.batch_index]
     if identity and (file.node_id, position) != (identity.node, identity.index):
         raise ReplayMismatch("The producing node or image position changed.")
     data = file.download()
     suffix = output.original_suffix.lower()
-    if _suffix(data) != (".jpg" if suffix == ".jpeg" else suffix):
+    dimensions = record.dimensions if isinstance(record, LegacyWorkflow) else None
+    if _suffix(data, dimensions) != (".jpg" if suffix == ".jpeg" else suffix):
         raise ReplayMismatch(f"Expected {suffix} image data.")
     return data

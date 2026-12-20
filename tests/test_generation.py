@@ -36,9 +36,9 @@ def expected_prompt() -> Document:
     return prompt
 
 
-def image_bytes(fmt: str) -> bytes:
+def image_bytes(fmt: str, size: tuple[int, int] = (160, 120)) -> bytes:
     buf = BytesIO()
-    Image.new("RGB", (160, 120), "red").save(buf, fmt)
+    Image.new("RGB", size, "red").save(buf, fmt)
     return buf.getvalue()
 
 
@@ -1716,7 +1716,7 @@ def test_legacy_replay(
     g = graph["extra"]["generation"]
     expected_prompt.clear()
     expected_prompt.update(g["api_prompt"])
-    png = image_bytes("PNG")
+    png = image_bytes("PNG", (512, 512))
     target = tmp_path / "third.png"
     companion = target.with_suffix(".json")
     before = json.dumps(graph).encode()
@@ -1727,8 +1727,17 @@ def test_legacy_replay(
     sibling.with_suffix(".json").write_text(json.dumps(graph))
     assert not discover(tmp_path, mode="gc")
     assert not discover(tmp_path, mode="dependencies")
-    batch = history("output", "output", "output").replace(b"same.png", b"early.png", 2)
-    for result in [batch.replace(b'"9"', b'"10"'), batch]:
+    batch = (
+        history("output", "output", "output")
+        .replace(b"same.png", b"first.png", 1)
+        .replace(b"same.png", b"second.png", 1)
+    )
+    for result, download in [
+        (batch.replace(b'"9"', b'"10"'), None),
+        (batch.replace(b'"images": [', b'"images": [null, '), None),
+        (batch, image_bytes("PNG")),
+        (batch, png + b"third"),
+    ]:
         script.extend(
             [
                 (INFO, 200, b'{"SaveImage":{"output_node":true}}'),
@@ -1738,7 +1747,8 @@ def test_legacy_replay(
                 (HISTORY, 200, result),
             ]
         )
-    script.append(view("output", png + b"third"))
+        if download is not None:
+            script.append(view("output", download))
     origin = "http://127.0.0.1:1234"
 
     async def check() -> None:
@@ -1777,8 +1787,9 @@ def test_legacy_replay(
             companion.write_bytes(before + b" ")
             assert (await app.post(url)).status_code == 409
             companion.write_bytes(before)
-            assert (await app.post(url)).status_code == 409
-            assert not target.exists()
+            for _ in range(3):
+                assert (await app.post(url)).status_code == 409
+                assert not target.exists()
             restored = (await app.post(url)).json()
             assert restored["changed"] is None and restored["legacy"]
 
@@ -1797,6 +1808,7 @@ def test_legacy_discovery(tmp_path: Path) -> None:
         dict(batch_index=3),
         dict(batch_index=False),
         dict(batch_id="bad"),
+        dict(model_files=["diffusion_models/other.safetensors"]),
         dict(expanded_prompt=None),
         dict(expanded_prompt="other"),
         dict(api_prompt=g["submitted_api_prompt"]),
@@ -1812,7 +1824,9 @@ def test_legacy_discovery(tmp_path: Path) -> None:
     assert discover(tmp_path)[original].companion.extra.steersman_output.batch_id == g[
         "batch_id"
     ].replace("-", "")
-    original.write_bytes(b"unrelated")
+    original.write_bytes(b"\x89PNG\r\n\x1a\n")
+    assert not discover(tmp_path)
+    original.write_bytes(image_bytes("PNG"))
     assert not discover(tmp_path)
     original.unlink()
     original.symlink_to(path)

@@ -138,6 +138,9 @@ The gallery reads supported ComfyUI 0.4 workflows with schema 1 in
 PNG is missing. Replay uses the frozen API prompt, including the exact FLUX
 caption, and restores only the recorded position from SaveImage node 9.
 Other batch members can be absent. There is no original checksum.
+Supported presets include SDXL Base, Animagine XL, RealVisXL, Anima
+Turbo and Aesthetic, and FLUX 3 Klein. The gallery skips JSON with duplicate
+keys, including native companions, because the recorded values are ambiguous.
 
 Steersman skips unsupported or inconsistent records. It leaves legacy JSON
 unchanged and disables tagging, favorites, copying to Generator, deletion
@@ -165,7 +168,7 @@ Results can differ even with the same seed. Replay checks the batch size
 and image format. New companions also store the output node, zero-based
 position within that node and original file SHA-256 in `extra.steersman_result`.
 Replay rejects a changed position and reports differing bytes in the current
-session. Older companions rely on batch order alone. Changes to unpinned models
+session. Older native companions rely on batch order alone. Changes to unpinned models
 or untracked ComfyUI inputs under the same names cannot be detected directly.
 
 ## Garbage collection
