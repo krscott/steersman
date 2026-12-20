@@ -31,6 +31,17 @@ MODEL_LOADERS = {
 _FOLDERS = {spec[0] for spec in MODEL_LOADERS.values()}
 
 
+def _downloadable(model: ModelName) -> bool:
+    path = Path(model.name)
+    return (
+        model.folder in _FOLDERS
+        and "\\" not in model.name
+        and ".git" not in path.parts
+        and path.suffix == ".safetensors"
+        and bool(path.stem.strip("."))
+    )
+
+
 class ModelError(ValueError):
     """Safe to display before prompt submission."""
 
@@ -135,7 +146,7 @@ def preflight(
         digest = expected.get(model)
         if model.name not in listings[model.folder]:
             hint = f" SHA-256 {digest}." if digest else ""
-            if model.name.endswith(".safetensors") and "\\" not in model.name:
+            if _downloadable(model):
                 hint += " Use --download-model with a registered identity or restore it manually."
             else:
                 hint += " Restore it manually."
@@ -161,7 +172,7 @@ def preflight(
 
 def download(root: Path, model: ModelName, sha256: str, source: str) -> None:
     """Install one registry selection. Never follow workflow metadata."""
-    if model.folder not in _FOLDERS or not model.name.endswith(".safetensors"):
+    if not _downloadable(model):
         raise ModelError("Select a supported loader folder and a .safetensors file.")
     if not any(
         entry.sha256 == sha256 and model in entry.names and source in entry.sources
