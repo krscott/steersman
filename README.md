@@ -18,7 +18,15 @@ even when ComfyUI is offline. Open a tile with Enter, use Left and Right to
 browse and Escape to close. If an original is missing, the viewer uses the
 last saved preview when available. See [Project discovery](#project-discovery)
 for preview storage and trust assumptions. Anyone with server access can read
-the listed images, previews and metadata.
+the listed images, previews and metadata and edit tags and favorites.
+
+Search matches part of a filename, batch, seed, model, tag or resolved input
+regardless of case. Combine it with an exact tag and **Favorites**. The viewer
+browses the results as they were when opened. Toggle **Favorite**, enter a
+tag and press Enter, or click a tag to remove it. Each edit saves immediately
+to that image’s companion, even without an original or a ComfyUI connection.
+Avoid concurrent external edits or directory changes while saving. If another
+tab saved first, reload. Restart to rescan after external edits.
 
 ## Generator
 
@@ -56,7 +64,7 @@ for conflicts before writing.
 Generate runs one batch at a time. You can browse the gallery while waiting.
 Pending tiles at the front of the gallery estimate the batch from a single
 `batch_size` input, including edits. Unknown sizes and counts above 32 use
-one tile. Completed images replace the tiles. Closing the page does not cancel a
+one tile. Completed images appear if they match the active filters. Closing the page does not cancel a
 submission. If the connection drops or saving fails, check ComfyUI history
 and reload the page for saved results before submitting again. Restart to discover partial batches.
 
