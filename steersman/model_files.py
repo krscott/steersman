@@ -138,7 +138,7 @@ def preflight(
         raise
     except (httpx.HTTPError, ValueError) as error:
         raise ModelError(
-            "Check loader names and the ComfyUI /models connection."
+            "Check loader names and the ComfyUI /object_info and /models connections."
         ) from error
     pins: list[ModelPin] = []
     for model in required:
@@ -149,7 +149,7 @@ def preflight(
             if _downloadable(model):
                 hint += " Use --download-model with a registered identity or restore it manually."
             else:
-                hint += " Restore it manually."
+                hint += " Check the filename in ComfyUI or restore it manually."
             raise ModelError(f"Missing ComfyUI model {label}.{hint}")
         if root is not None and (not replay or digest):
             try:
@@ -173,7 +173,9 @@ def preflight(
 def download(root: Path, model: ModelName, sha256: str, source: str) -> None:
     """Install one registry selection. Never follow workflow metadata."""
     if not _downloadable(model):
-        raise ModelError("Select a supported loader folder and a .safetensors file.")
+        raise ModelError(
+            "Select a supported loader folder and a .safetensors file that ComfyUI can discover."
+        )
     if not any(
         entry.sha256 == sha256 and model in entry.names and source in entry.sources
         for entry in models()
