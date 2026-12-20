@@ -14,6 +14,7 @@ from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
 from steersman.companion import Companion, Output, decode_json, validate_companion
+from steersman.legacy import LegacyWorkflow, gallery_companion
 
 _LOG = logging.getLogger(__name__)
 _CACHE = ".steersman-previews"
@@ -163,14 +164,16 @@ def discover(
                         raise ValueError("Expected regular JSON")
                     continue
                 data = path.read_bytes()
-                obj = decode_json(data, reject_duplicates=read_only)
                 if read_only:
+                    obj = decode_json(data, reject_duplicates=True)
                     match obj:
                         case {"extra": {"steersman_output": _}}:
                             pass
                         case _:
                             continue
-                record = validate_companion(obj)
+                    record = validate_companion(obj)
+                else:
+                    record = gallery_companion(data)
             except (OSError, ValueError, RecursionError, OverflowError) as error:
                 if read_only and isinstance(error, OSError):
                     raise
@@ -184,11 +187,19 @@ def discover(
             original = path.with_suffix(output.original_suffix)
             try:
                 source = _stat(original)
+                if source and isinstance(record, LegacyWorkflow):
+                    if not stat.S_ISREG(source.st_mode):
+                        continue
+                    with original.open("rb") as stream:
+                        if stream.read(8) != b"\x89PNG\r\n\x1a\n":
+                            continue
                 if source and not stat.S_ISREG(source.st_mode):
                     source = None
             except OSError as error:
                 if read_only:
                     raise
+                if isinstance(record, LegacyWorkflow):
+                    continue
                 _LOG.warning("Cannot inspect %s: %s", original, error)
                 source = None
             index[original] = Entry(

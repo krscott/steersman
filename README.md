@@ -131,6 +131,18 @@ Python callers can pass `sources={"photo": Path("input.png")}` to
 relative to its directory (absolute across drives) and SHA-256 by field key
 in `extra.steersman_output.sources`. Replay resolves relative paths from each companion.
 
+## Legacy PNG outputs
+
+The gallery reads supported ComfyUI 0.4 workflows with schema 1 in
+`extra.generation` beside a same-stem `.png`. Keep the JSON even when the
+PNG is missing. Replay uses the frozen API prompt, including the exact FLUX
+caption, and restores only the recorded position from SaveImage node 9.
+Other batch members can be absent. There is no original checksum.
+
+Steersman skips unsupported or inconsistent records. It leaves legacy JSON
+unchanged and disables tagging, favorites, copying to Generator, deletion
+and garbage collection for these outputs.
+
 ## Replay
 
 Select a missing image and choose **Replay to restore original**. Only replay

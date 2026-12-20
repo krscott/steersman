@@ -170,7 +170,7 @@
   }
 
   async function remove(items: GalleryImage[], approval?: Deletion) {
-    if (locked || !items.length) return
+    if (locked || !items.length || items.some(item => item.legacy)) return
     deleting = true
     noticeText = ''
     try {
@@ -468,7 +468,7 @@
       }}>{selecting ? 'Cancel selection' : 'Select'}</button>
       <span role="status">{selected.length} selected · {hidden} hidden</span>
       <button disabled={deleting || !detail} onclick={() => detail && show(visible.indexOf(detail))}>Open</button>
-      <button class="danger" aria-disabled={locked || !selected.length} onclick={() => remove(selected)}>Delete</button>
+      <button class="danger" aria-disabled={locked || !selected.length || selected.some(item => item.legacy)} onclick={() => remove(selected)}>Delete</button>
       <button bind:this={trashButton} disabled={deleting} onclick={() => {
         trashError = ''
         trashView?.showModal()
@@ -584,7 +584,7 @@
             <button aria-label="Previous" aria-disabled={index === 0} onclick={() => select(index - 1)}>←</button>
             <small aria-live="polite">{index + 1} / {browsing.length}</small>
             <button aria-label="Next" aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>→</button>
-            <button class="danger" aria-disabled={locked}
+            <button class="danger" aria-disabled={locked || browsing[index].legacy}
               onclick={() => remove([browsing[index]])}>Delete</button>
             <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
             <small class="filename" aria-live="polite">{browsing[index].name}</small>
@@ -609,11 +609,16 @@
           {@const item = detail}
           <section tabindex="-1">
             <h2>{item.name}</h2>
-            <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
+            {#if item.legacy}
+              <p>Legacy output. Editing, copying to Generator and deletion are unavailable.</p>
+            {:else}
+              <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
+            {/if}
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
               <p>Replay runs whole batches to restore this image and missing source originals. Results may differ. Only replay trusted companions.</p>
-              {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
+              {#if item.legacy}<p>The original file contents cannot be verified.</p>
+              {:else if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
               {#if review?.item === item}
                 {@const request = review}
                 {@const changed = request.pending.some(input => input.actual)}
@@ -643,6 +648,7 @@
             {:else if item.changed}
               <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
             {/if}
+            {#if !item.legacy}
             <div class="organize">
               <button bind:this={favoriteButton} aria-pressed={item.favorite} aria-disabled={locked}
                 onclick={() => save(item, !item.favorite, item.tags)}>★ Favorite</button>
@@ -660,6 +666,7 @@
               {/each}
               <small role="status">{saving ? 'Saving…' : locked ? 'Editing available after generation or replay.' : ''}</small>
             </div>
+            {/if}
             <dl>
               <dt>Batch</dt><dd>{item.batch}</dd>
               {#if item.seed !== null}<dt>Seed</dt><dd>{item.seed}</dd>{/if}

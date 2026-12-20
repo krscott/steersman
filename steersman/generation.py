@@ -19,6 +19,7 @@ from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, MediaFile, Result, Submission
 from steersman.companion import (
+    Companion,
     Output,
     ResultIdentity,
     SourceMedia,
@@ -28,6 +29,7 @@ from steersman.companion import (
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
 from steersman.form import Form, FormField, media_fields, read_form
+from steersman.legacy import LegacyWorkflow
 from steersman.model_files import preflight
 
 type Exporter = Callable[[Document, Form | None, Document], Export]
@@ -289,14 +291,18 @@ class ReplayMismatch(ValueError):
     pass
 
 
-def replay_image(
-    submission: Submission, output: Output, identity: ResultIdentity | None
-) -> bytes:
+def replay_image(submission: Submission, record: Companion) -> bytes:
+    output = record.extra.steersman_output
+    identity = record.extra.steersman_result
     files = _files(submission, 600)
     if len(files) != output.batch_size:
         raise ReplayMismatch(
             f"Expected {output.batch_size} images, received {len(files)}."
         )
+    if isinstance(record, LegacyWorkflow) and any(
+        f.node_id != "9" or f.ref.type != "output" for f, _ in files
+    ):
+        raise ReplayMismatch("Expected the saved image batch from node 9.")
     file, position = files[output.batch_index]
     if identity and (file.node_id, position) != (identity.node, identity.index):
         raise ReplayMismatch("The producing node or image position changed.")

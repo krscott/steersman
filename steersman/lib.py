@@ -50,6 +50,7 @@ from steersman.generation import (
     save_batch,
     upload,
 )
+from steersman.legacy import LegacyWorkflow, gallery_companion
 from steersman.model_files import ModelError, preflight
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
 from steersman.replay import Approval, authorized_image, plan
@@ -74,6 +75,7 @@ class GalleryImage(Metadata):
     models: list[str]
     source: str
     replay: str | None = None
+    legacy: bool = False
     verified_position: bool = False
     changed: bool | None = False
 
@@ -449,6 +451,7 @@ def create_app(
             models=[model.name for model in output.models],
             tags=output.tags,
             favorite=output.favorite,
+            legacy=isinstance(entry.companion, LegacyWorkflow),
             verified_position=entry.companion.extra.steersman_result is not None,
         )
         target = deletion.Target(
@@ -524,6 +527,8 @@ def create_app(
         # Gallery tokens cannot collide with saved workflow paths ending in .json.
         if pair := sources.get(path):
             target, item = pair
+            if item.legacy:
+                raise HTTPException(409, "Legacy workflows support Replay only.")
             original = target.path
             data = _read_companion(directory, original, bytes.fromhex(item.revision))
             graph: Document = json.loads(data)
@@ -648,6 +653,8 @@ def create_app(
                 raise HTTPException(409, "Image unavailable. Reload the gallery.")
             target, item = sources[source]
             path = target.path
+            if item.legacy:
+                raise HTTPException(409, "Legacy companions are read-only.")
             if item.revision != edit.revision:
                 raise HTTPException(409, "Metadata changed. Reload the gallery.")
             revision = _update_metadata(directory, path, edit)
@@ -666,7 +673,7 @@ def create_app(
         prompt = record.extra.steersman_output.model_dump()["prompt"]
         with submit(prompt, replay=True) as submission:
             identity = record.extra.steersman_result
-            data = replay_image(submission, record.extra.steersman_output, identity)
+            data = replay_image(submission, record)
             _check_target(directory, path, digest)
             try:
                 # Use the same umask as Generate. Publish only after close, without replacement.
@@ -709,7 +716,7 @@ def create_app(
             gallery = {tracked.path: item for tracked, item in sources.values()}
 
             def load(path: Path) -> Companion:
-                return parse_companion(
+                return gallery_companion(
                     _check_target(
                         directory, path, bytes.fromhex(gallery[path].revision)
                     )
@@ -857,7 +864,8 @@ def create_app(
                 for selection in body.selected:
                     target, item = sources[selection.source]
                     if (
-                        selection.source in chosen
+                        item.legacy
+                        or selection.source in chosen
                         or selection.revision != item.revision
                         or selection.original != item.original
                     ):

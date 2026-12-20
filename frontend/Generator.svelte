@@ -12,6 +12,7 @@
     tags: string[]
     favorite: boolean
     replay: string | null
+    legacy: boolean
     verified_position: boolean
     changed: boolean | null
   }
