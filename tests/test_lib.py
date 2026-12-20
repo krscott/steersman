@@ -24,3 +24,13 @@ def test_invalid_directory(
     assert error.value.code == 2
     assert repr("" if kind == "empty" else str(path)) in capsys.readouterr().err
     assert not (tmp_path / "missing").exists()
+
+
+def test_empty_models_dir(
+    monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    monkeypatch.setattr(sys, "argv", ["steersman", "--models-dir", ""])
+    with pytest.raises(SystemExit) as error:
+        main()
+    assert error.value.code == 2
+    assert "--models-dir cannot be empty" in capsys.readouterr().err
