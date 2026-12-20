@@ -481,8 +481,8 @@ real directory as the root. Use a trusted tree where directories are not
 concurrently replaced during discovery.
 
 Keep the reserved `.steersman-previews` directory with the project. Discovery
-skips this directory when looking for companions and
-creates it on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
+skips preview and Trash directories at every depth. It
+creates the preview directory on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
 PNG previews up to 512 pixels per side, keyed by relative original path, batch
 ID and batch index. Rescanning refreshes previews when the original's size,
 modification time, change time, device or inode changes. If the original disappears or decoding

@@ -148,9 +148,11 @@ def discover(
             raise error
         _LOG.warning("%s", error)
 
+    reserved = {_CACHE, TRASH}
+    if reserved.intersection(start.parts):
+        raise ValueError("Choose a project outside Trash and preview directories")
     for directory, dirs, files in start.walk(on_error=on_error):
-        if directory == root:
-            dirs[:] = [name for name in dirs if name not in {_CACHE, TRASH}]
+        dirs[:] = [name for name in dirs if name not in reserved]
         for name in files:
             path = directory / name
             if path.suffix != ".json":

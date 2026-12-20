@@ -335,7 +335,7 @@
     {/if}
     <dialog class="delete" bind:this={trashView} aria-label="Trash" oncancel={event => { if (deleting) event.preventDefault() }}>
       <nav><h2>Trash</h2><button disabled={deleting} onclick={() => trashView?.close()}>Close</button></nav>
-      <p>Trash empties when the Steersman server stops, including Ctrl+C. Closing this tab keeps Trash.</p>
+      <p>Trash empties when the Steersman server stops normally, including Ctrl+C. Closing this tab keeps Trash.</p>
       {#if trashError}<p role="alert">{trashError}</p>{/if}
       {#each trash as item (item.token)}
         <p><code>{quoted(item.name)}</code>{item.missing ? ' · Original missing' : ''}

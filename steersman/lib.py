@@ -884,7 +884,7 @@ def create_app(
                 )
                 raise HTTPException(
                     409,
-                    f"Cannot inspect or remove {label!r}. Check permissions. Undo any wanted items before restarting.",
+                    f"Cannot inspect or remove {label!r}. Check that the file exists and is accessible. Undo any wanted items before restarting to rescan.",
                 ) from None
             except (KeyError, ValueError):
                 raise HTTPException(

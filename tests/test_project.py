@@ -919,3 +919,16 @@ def test_trash(
                 assert leftover.read_text() == "{}"
 
     asyncio.run(check())
+
+
+def test_nested_trash(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    folder = tmp_path / "album" / ".steersman-trash" / "old-session"
+    folder.mkdir(parents=True)
+    stored = _tracked(folder, "hidden")
+    visible = _tracked(tmp_path, "visible")
+    assert set(discover(tmp_path)) == {visible}
+    assert set(discover(tmp_path, mode="dependencies")) == {visible}
+    assert "hidden.png" not in gc_cli("--budget-bytes", "0")
+    with pytest.raises(ValueError, match="outside Trash"):
+        discover(folder)
+    assert stored.exists()
