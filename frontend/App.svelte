@@ -269,13 +269,16 @@
     else searchBox?.focus()
   }
 
-  function closeViewer() {
+  async function closeViewer() {
     if (!browsing.length) return
     const current = visible.indexOf(browsing[index])
     if (current < 0) clearSelection()
     browsing = []
+    // Remove the fullscreen stage before focusing outside it.
+    await tick()
+    if (viewer?.open) return
     const focus = document.activeElement
-    if (focus === document.body || focus?.matches('button.tile') || viewer?.contains(focus)) {
+    if (focus === document.body || focus?.matches('button.tile, .filters button') || viewer?.contains(focus)) {
       focusResult(current < 0 ? index : current)
     }
   }
@@ -357,13 +360,43 @@
     if (next < 0 || next >= browsing.length) return
     index = next
     pick(browsing[index])
-    viewer?.scrollTo(0, 0)
+    revealControls()
+  }
+
+  let controls = $state(false)
+  let hideControls: number
+
+  function revealControls() {
+    controls = true
+    window.clearTimeout(hideControls)
+    hideControls = window.setTimeout(() => controls = false, 2400)
+  }
+
+  function fullscreen(stage: HTMLElement) {
+    // A dialog cannot itself enter fullscreen. Removing its stage also exits
+    // fullscreen and isolates late events from the next opening.
+    function changed() {
+      if (document.fullscreenElement !== stage && stage.isConnected) {
+        confirmation?.close()
+        viewer?.close()
+      }
+    }
+    stage.addEventListener('fullscreenchange', changed)
+    if (document.fullscreenEnabled) {
+      // The modal already fills the viewport if the request is denied.
+      void stage.requestFullscreen().catch(() => {})
+    }
+    return {destroy() {
+      stage.removeEventListener('fullscreenchange', changed)
+      window.clearTimeout(hideControls)
+    }}
   }
 
   function show(i: number) {
     if (deleting || !visible[i]) return
     browsing = visible
     viewer?.showModal()
+    viewer?.focus()
     select(i)
   }
 
@@ -525,23 +558,26 @@
         </button>
       {/each}
     </div>
-    <dialog onclose={() => { if (!viewer?.open) closeViewer() }} bind:this={viewer} oncancel={event => { if (deleting) event.preventDefault() }} aria-label="Image viewer">
-      <nav>
-        <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
-        <small aria-live="polite">{index + 1} / {browsing.length}</small>
-        <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
-        <small>Undo in Trash until the server stops.</small>
-        <button class="danger" aria-disabled={locked} onclick={() => remove([browsing[index]])}>Delete</button>
-        <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
-        <small class="filename" aria-live="polite">{browsing[index]?.name}</small>
-        {@render notice()}
-      </nav>
-      {#if browsing.length}{#key browsing[index]}
-        {@const item = browsing[index]}
-        <div class="detail">
-          <Picture {...item} full />
+    <dialog onpointermove={revealControls} onpointerup={revealControls} class="viewer" bind:this={viewer} aria-label="Image viewer"
+      onclose={() => { if (!viewer?.open) closeViewer() }}
+      oncancel={event => { if (deleting) event.preventDefault() }}>
+      {#if browsing.length}
+        <div class="stage" use:fullscreen>
+          {#key browsing[index]}
+            <Picture {...browsing[index]} full />
+          {/key}
+          <nav class:controls>
+            <button aria-label="Previous" aria-disabled={index === 0} onclick={() => select(index - 1)}>←</button>
+            <small aria-live="polite">{index + 1} / {browsing.length}</small>
+            <button aria-label="Next" aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>→</button>
+            <button class="danger" aria-disabled={locked} title="Undo in Trash until the server stops."
+              onclick={() => remove([browsing[index]])}>Delete</button>
+            <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
+            <small class="filename" aria-live="polite">{browsing[index].name}</small>
+          </nav>
+          {@render notice()}
         </div>
-      {/key}{/if}
+      {/if}
     </dialog>
   {:else}
     <h2>No tracked images</h2>
@@ -701,7 +737,18 @@
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
   dialog nav > button:last-of-type { margin-left: auto }
   .filename { flex-basis: 100%; max-height: 4.5em; overflow: auto; white-space: pre-wrap }
-  .detail { display: grid; height: 80dvh }
+  :global(html):has(.viewer[open]) { overflow: hidden; scrollbar-gutter: auto }
+  .viewer { position: fixed; inset: 0; margin: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; background: black; border-radius: 0; overflow: hidden }
+  .stage { position: absolute; inset: 0; background: black }
+  .stage nav { position: absolute; inset: 0 0 auto; background: linear-gradient(#000c, transparent); opacity: 0; pointer-events: none }
+  .stage nav.controls, .stage nav:has(:focus-visible) { opacity: 1; pointer-events: auto }
+  .stage button { min-width: 44px; min-height: 44px }
+  .stage .danger { margin-left: auto }
+  .stage nav > button:last-of-type { margin-left: 0 }
+  .stage .notice { position: absolute; inset: auto 0 0; max-height: 45%; overflow: auto }
+  @media (hover: hover) {
+    .stage nav:hover { opacity: 1; pointer-events: auto }
+  }
   .workspace { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0 }
   .details { position: sticky; top: 0; align-self: start; background: #1d2025; padding: .5rem; border-left: 1px solid #32383f }
   .details.expanded { width: clamp(17rem, 24vw, 24rem); height: 100dvh; box-sizing: border-box; display: flex; flex-direction: column }
@@ -726,7 +773,6 @@
     aside, .gallery { padding: 1rem }
     .studio > aside { min-height: 0; border: 0; border-bottom: 1px solid #32383f }
     .grid { grid-template-columns: repeat(auto-fill,minmax(min(100%,9rem),1fr)); gap: .65rem }
-    .detail { height: 70dvh }
     dialog nav { font-size: .85rem; gap: .25rem; padding: .4rem }
     nav button { padding: .7rem .4rem }
   }
