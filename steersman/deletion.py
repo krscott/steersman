@@ -8,6 +8,7 @@ from contextlib import ExitStack
 from dataclasses import dataclass
 from pathlib import Path
 
+from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict
 
 from steersman.companion import companion_path
@@ -109,7 +110,10 @@ def review(root: Path, targets: list[Target]) -> Review:
                 )
             # Removing one hard link invalidates the other gallery URLs.
             if expected.st_nlink != 1:
-                raise ValueError
+                raise HTTPException(
+                    409,
+                    f"Cannot delete {label(path)!r} because it has other hard links. Deselect this output and try again.",
+                )
         seen: set[Path] = set()
         pending = list(files)
         while pending:

@@ -378,6 +378,7 @@ def test_delete(
                     return
                 if change == "hardlinks":
                     assert response.status_code == 409
+                    assert "a.png" in response.json()["detail"]
                     assert (
                         await app.post(url, json=dict(selected=selected[:1]))
                     ).status_code == 409
