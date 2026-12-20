@@ -145,13 +145,12 @@
     const item = visible[i]
     if (event.shiftKey) {
       const start = anchor ? visible.indexOf(anchor) : -1
-      if (start >= 0) {
-        selected = visible.slice(Math.min(start, i), Math.max(start, i) + 1)
-        return
-      }
+      if (start < 0) pick(item)
+      else selected = visible.slice(Math.min(start, i), Math.max(start, i) + 1)
+      return
     }
     if (event instanceof MouseEvent && !selecting && !event.ctrlKey && !event.metaKey) {
-      const doubleClick = event.detail === 2 && anchor === item && !event.shiftKey
+      const doubleClick = event.detail === 2 && anchor === item
       if ((event.detail && touch instanceof PointerEvent) || doubleClick) show(i)
       else pick(item)
       return
@@ -238,7 +237,9 @@
       const focused = document.activeElement
       const position = visible.indexOf(item)
       updateImage(item, result)
-      if (selected.length === 1 && selected[0] === item && !visible.includes(item)) clearSelection()
+      if (!viewer?.open && selected.length === 1 && selected[0] === item && !visible.includes(item)) {
+        clearSelection()
+      }
       await tick()
       if (focused?.matches('button.tile') && !focused.isConnected && document.activeElement === document.body) {
         focusResult(position)
@@ -414,7 +415,7 @@
         trashView?.showModal()
       }}>Trash ({trash.length})</button>
     </div>
-    <p>Tap, double-click or press Enter to open. Hold to select. Delete includes hidden selections. Undo in Trash until the server stops.</p>
+    <p>Tap or double-click to open. Hold to select. In Select mode, use Open or Enter. Delete includes hidden selections. Undo in Trash until the server stops.</p>
     <dialog class="delete" bind:this={trashView} aria-label="Trash" oncancel={event => { if (deleting) event.preventDefault() }}>
       <nav><h2>Trash</h2><button disabled={deleting} onclick={() => trashView?.close()}>Close</button></nav>
       <p>Trash empties when the Steersman server stops normally, including Ctrl+C. Closing this tab keeps Trash.</p>
