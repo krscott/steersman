@@ -1,6 +1,7 @@
 """Plan and explicitly apply offline collection of tracked project Originals."""
 
 import hashlib
+import json
 import os
 import stat
 import time
@@ -132,11 +133,17 @@ class Candidate:
     digest: bytes
 
 
+def _prompt(output: Output) -> str:
+    # Python equality conflates integer slots with booleans and floats.
+    return json.dumps(output.model_dump(include={"prompt"}), sort_keys=True)
+
+
 def _consistent(batch: list[Entry]) -> bool:
     # Replay orders images by producing node and then position within that node.
     batch.sort(key=lambda e: e.companion.extra.steersman_output.batch_index)
     first = batch[0].companion.extra.steersman_output
     source_hashes = {key: source.sha256 for key, source in first.sources.items()}
+    prompt = _prompt(first)
     graph: dict[str, set[str]] = defaultdict(set)
     for key, node in first.prompt.items():
         for value in node.inputs.values():
@@ -145,6 +152,8 @@ def _consistent(batch: list[Entry]) -> bool:
                     if parent not in first.prompt or slot < 0 or isinstance(slot, bool):
                         return False
                     graph[key].add(parent)
+                case list():
+                    return False
                 case _:
                     pass
     try:
@@ -163,7 +172,7 @@ def _consistent(batch: list[Entry]) -> bool:
             or result.node not in output.prompt
             or output.prompt[result.node].class_type == "LoadImage"
             or output.prompt[result.node].class_type in MODEL_LOADERS
-            or output.prompt != first.prompt
+            or _prompt(output) != prompt
             or output.model_pins != first.model_pins
             or output.models != first.models
             or {key: source.sha256 for key, source in output.sources.items()}

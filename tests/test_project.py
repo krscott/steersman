@@ -527,7 +527,8 @@ def test_gc_batch_positions(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
 
 
 @pytest.mark.parametrize(
-    "problem", ["missing", "cycle", "latent", "stale", "truncated", "moved"]
+    "problem",
+    ["missing", "cycle", "latent", "stale", "truncated", "moved", "malformed"],
 )
 def test_gc_uncertain_recovery(
     tmp_path: Path, gc_cli: Callable[..., str], problem: str
@@ -553,7 +554,9 @@ def test_gc_uncertain_recovery(
     else:
         data = json.loads(metadata.read_bytes())
         node = data["extra"]["steersman_output"]["prompt"]["1"]
-        if problem == "latent":
+        if problem == "malformed":
+            node["inputs"]["images"] = ["2"]
+        elif problem == "latent":
             node.update(class_type="LoadLatent", inputs=dict(latent="file.latent"))
         else:
             node["inputs"]["images"] = ["1" if problem == "cycle" else "2", 0]
