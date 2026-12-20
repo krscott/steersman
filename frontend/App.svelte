@@ -78,6 +78,7 @@
       .some(value => value?.toLowerCase().includes(query)) || item.inputs.toLowerCase().includes(inputQuery))))
 
   let expanded = $state(matchMedia('(min-width: 68rem)').matches)
+  let detailsToggle = $state<HTMLButtonElement>()
   let favoriteButton = $state<HTMLButtonElement>()
   let saving = $state(false)
   let replaying = $state<GalleryImage>()
@@ -235,7 +236,8 @@
         noticeText = `Couldn’t save ${item.name}. ${message}`
         return
       }
-      if (detail === item && tags.length !== item.tags.length) {
+      const wasDetail = detail === item
+      if (wasDetail && tags.length !== item.tags.length) {
         if (tags.length > item.tags.length) {
           draft = ''
           if (document.activeElement?.closest('.organize form')) tagInput?.focus()
@@ -246,8 +248,7 @@
       const focused = document.activeElement
       const position = visible.indexOf(item)
       updateImage(item, result)
-      if (position >= 0 && !viewer?.open && selected.length === 1 &&
-          selected[0] === item && !visible.includes(item)) {
+      if (wasDetail && !viewer?.open && !visible.includes(item)) {
         clearSelection()
       }
       await tick()
@@ -425,7 +426,7 @@
         trashView?.showModal()
       }}>Trash ({trash.length})</button>
     </div>
-    <p>Tap or double-click to open. Hold to select. In Select mode, use Open or Enter. Delete includes hidden selections. Undo in Trash until the server stops.</p>
+    <p>Tap or double-click to open. Hold to select. Press I on a tile for Details. In Select mode, use Open or Enter. Delete includes hidden selections. Undo in Trash until the server stops.</p>
     <dialog class="delete" bind:this={trashView} aria-label="Trash" oncancel={event => { if (deleting) event.preventDefault() }}>
       <nav><h2>Trash</h2><button disabled={deleting} onclick={() => trashView?.close()}>Close</button></nav>
       <p>Trash empties when the Steersman server stops normally, including Ctrl+C. Closing this tab keeps Trash.</p>
@@ -481,6 +482,12 @@
         {@const status = tileStatus(item)}
         <button class="tile" aria-pressed={selection.has(item)} aria-disabled={deleting}
           onkeydown={event => {
+            if (event.key === 'i' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing && !deleting) {
+              pick(item)
+              expanded = true
+              detailsToggle?.focus()
+              return
+            }
             if (event.key !== 'Enter' && event.key !== ' ') return
             event.preventDefault()
             if (event.repeat) return
@@ -517,11 +524,12 @@
     <dialog onclose={() => { if (!viewer?.open) closeViewer() }} bind:this={viewer} oncancel={event => { if (deleting) event.preventDefault() }} aria-label="Image viewer">
       <nav>
         <button aria-disabled={index === 0} onclick={() => select(index - 1)}>← Previous</button>
-        <small aria-live="polite">{index + 1} / {browsing.length}</small>
+        <small>{index + 1} / {browsing.length}</small>
         <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <small>Undo in Trash until the server stops.</small>
         <button class="danger" aria-disabled={locked} onclick={() => remove([browsing[index]])}>Delete</button>
         <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
+        <small class="filename" aria-live="polite">{browsing[index]?.name}</small>
         {@render notice()}
       </nav>
       {#if browsing.length}{#key browsing[index]}
@@ -537,7 +545,7 @@
   {/if}
   </div>
   <aside class="details" aria-label="Image details" class:expanded>
-    <button class="toggle" aria-expanded={expanded} aria-controls="inspector" onclick={() => expanded = !expanded}>
+    <button class="toggle" bind:this={detailsToggle} aria-expanded={expanded} aria-controls="inspector" onclick={() => expanded = !expanded}>
       Details {expanded ? '−' : '+'}
     </button>
     <div id="inspector" hidden={!expanded}>
@@ -688,6 +696,7 @@
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
   dialog nav > button:last-of-type { margin-left: auto }
+  .filename { flex-basis: 100%; max-height: 4.5em; overflow: auto; white-space: pre-wrap }
   .detail { display: grid; height: 80dvh }
   .workspace { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0 }
   .details { position: sticky; top: 0; align-self: start; background: #1d2025; padding: .5rem; border-left: 1px solid #32383f }

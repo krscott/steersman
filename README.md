@@ -26,7 +26,8 @@ regardless of case. Combine it with an exact tag and **Favorites**. The viewer
 browses the results as they were when opened.
 
 Select one visible image to inspect **Details** on the right (at the bottom
-on smaller screens). Use **Details** to collapse or expand the panel. It follows
+on smaller screens). Press I on a focused tile to select it and jump to
+Details. Use **Details** to collapse or expand the panel. It follows
 the viewer selection when you return. From here, copy inputs to the Generator
 or review Replay options for a missing original. Toggle **Favorite**, enter a
 tag and press Enter, or click a tag to remove it. Each edit saves immediately
