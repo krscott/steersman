@@ -1,12 +1,13 @@
 import base64
 import hashlib
 import json
+import logging
 import math
 import os
 import secrets
 import stat
-from collections.abc import Generator
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
 from dataclasses import replace
 from decimal import Decimal
 from functools import partial
@@ -77,7 +78,14 @@ class GalleryImage(Metadata):
     changed: bool | None = False
 
 
+class TrashItem(BaseModel):
+    token: str
+    name: str
+    missing: bool
+
+
 class Project(BaseModel):
+    trash: list[TrashItem]
     name: str
     images: list[GalleryImage]
 
@@ -396,7 +404,20 @@ def create_app(
     directory: Path, client: ComfyUI, *, models_dir: Path | None = None
 ) -> FastAPI:
     directory = directory.resolve(strict=True)
-    app = FastAPI(openapi_url=None)
+    trash: dict[str, tuple[deletion.Trashed, GalleryImage]] = {}
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        yield
+        for entry, _item in trash.values():
+            try:
+                entry.purge(directory)
+            except (ValueError, OSError):
+                logging.exception(
+                    "Cannot empty Trash entry %s. Check files manually.", entry.folder
+                )
+
+    app = FastAPI(openapi_url=None, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
@@ -824,7 +845,7 @@ def create_app(
     @app.post("/api/delete")
     def delete(
         request: Request, body: deletion.DeleteRequest
-    ) -> deletion.Review | None:
+    ) -> deletion.Review | list[TrashItem]:
         with reserve(request, "delete"):
             chosen: dict[str, deletion.Target] = {}
             try:
@@ -839,14 +860,20 @@ def create_app(
                     ):
                         raise ValueError
                     chosen[item.source] = target
-                review = deletion.review(directory, list(chosen.values()))
-                if body.confirmation is None:
+                review, moves = deletion.review(
+                    directory,
+                    list(chosen.values()),
+                    [entry for entry, _ in trash.values()],
+                )
+                risky = any(output.downstream for output in review.outputs)
+                if risky and body.confirmation is None:
                     return review
-                if body.confirmation != review.confirmation:
+                if body.confirmation != (review.confirmation if risky else None):
                     raise ValueError
             except UnicodeError:
                 raise HTTPException(
-                    409, "Rename project paths to valid UTF-8 and restart to rescan."
+                    409,
+                    "Check project paths for invalid UTF-8. Undo any wanted items before restarting.",
                 ) from None
             except OSError as error:
                 location = Path(error.filename or directory)
@@ -857,40 +884,56 @@ def create_app(
                 )
                 raise HTTPException(
                     409,
-                    f"Cannot inspect or remove {label!r}. Check permissions and restart to rescan.",
+                    f"Cannot inspect or remove {label!r}. Check permissions. Undo any wanted items before restarting.",
                 ) from None
             except (KeyError, ValueError):
                 raise HTTPException(
                     409,
-                    "Selection or dependencies changed. Check for symlinks and hard links, then restart to rescan.",
+                    "Selection or dependencies changed. Check for symlinks and hard links. Undo any wanted items before restarting.",
                 ) from None
 
             try:
-                for source, target in chosen.items():
-                    for path, expected in target.files().items():
-                        deletion.check(path, expected, remove=True)
-                    del sources[source]
-                    order.remove(source)
+                for source, move in zip(chosen, moves, strict=True):
+                    moved = replace(move, target=move.move(directory))
+                    _, item = sources.pop(source)
+                    trash[move.folder.name] = moved, item
             except (OSError, ValueError):
                 raise HTTPException(
                     409,
-                    "Deletion interrupted. Some files may be gone. Check permissions and restart to rescan.",
+                    "Move interrupted. Reload to check Trash and inspect .steersman-trash before stopping the server.",
                 ) from None
-            finally:
-                removed = {
-                    path
-                    for source, target in chosen.items()
-                    if source not in sources
-                    for path in target.files()
-                }
-                for token, (path, _) in files.copy().items():
-                    if path in removed:
-                        del files[token]
-            return None
+            return trash_items()
+
+    def trash_items() -> list[TrashItem]:
+        return [
+            TrashItem(token=token, name=item.name, missing=item.original is None)
+            for token, (_, item) in trash.copy().items()
+        ]
+
+    @app.post("/api/undo/{token}")
+    def undo(request: Request, token: str) -> GalleryImage:
+        with reserve(request, "undo"):
+            try:
+                move, item = trash[token]
+                target = move.move(directory, undo=True)
+            except (KeyError, OSError, ValueError):
+                raise HTTPException(
+                    409,
+                    "Cannot undo. Check for conflicts or changed files. Recover from .steersman-trash before stopping the server.",
+                ) from None
+            del trash[token]
+            move.cleanup(directory)
+            if item.original and target.original:
+                files[item.original] = target.path, target.original
+            if item.preview and target.preview:
+                files[item.preview] = target.preview
+            sources[item.source] = target, item
+            return item
 
     @app.get("/api/project")
     def project() -> Project:
         return Project(
+            trash=trash_items(),
             name=_label(Path(directory.name or directory.anchor)),
             images=[
                 pair[1] for source in order.copy() if (pair := sources.get(source))

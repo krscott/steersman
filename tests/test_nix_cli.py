@@ -77,6 +77,7 @@ def test_project(tmp_path: Path, name: str | None) -> None:
                 assert json.load(response) == {
                     "name": project.name.replace("\udcff", "�"),
                     "images": [],
+                    "trash": [],
                 }
             with pytest.raises(HTTPError) as error:
                 client.open(url + "/private.txt", timeout=5)

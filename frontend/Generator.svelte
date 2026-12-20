@@ -34,9 +34,6 @@
   let copied = $state('')
   const deleted = $derived(!!copied && !images.some(item => item.source === workflow?.path))
 
-  export function usesSource(item: GalleryImage) {
-    return workflow?.path === item.source
-  }
   let name = $state('')
   let unmatched = $derived(!!copied && selected === workflow?.path)
 
@@ -183,7 +180,7 @@
   </div>
   {#if workflow}
     {#if deleted}
-      <p role="alert">The copied output was deleted. Copy another image, or use Refresh to discard edits and choose a saved workflow.</p>
+      <p role="alert">The copied output is in Trash. Undo to use these edits, or Refresh to discard them.</p>
     {:else if copied}
       <p>Copied from {copied}. Generate creates a new batch.</p>
     {/if}

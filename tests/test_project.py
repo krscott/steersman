@@ -790,3 +790,125 @@ def test_gc_unknown_models(
     metadata.write_text(json.dumps(data))
     discover(tmp_path)
     assert "--apply" not in gc_cli("--budget-bytes", "0")
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["undo", "purge", "changed", "symlink", "collision", "trash-link", "interrupted"],
+)
+def test_trash(
+    tmp_path: Path,
+    case: str,
+    gc_cli: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    root = tmp_path
+    original = _tracked(root, "source", favorite=True)
+    child = _tracked(root, "child", source=original)
+    discover(root)
+    child.unlink()
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    trash = root / ".steersman-trash"
+    other = root / "backup"
+    other.mkdir()
+    if case == "trash-link":
+        trash.symlink_to(other)
+    leftover = trash / "other-session" / "old.json"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("{}")
+    origin = "http://127.0.0.1"
+
+    async def check() -> None:
+        with connect(origin) as client:
+            app = create_app(root, client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url=origin,
+                headers={"origin": origin, "x-steersman": "delete"},
+            ) as api:
+                async with app.router.lifespan_context(app):
+                    items = (await api.get("/api/project")).json()["images"]
+                    missing, source = [
+                        dict(
+                            selected=[
+                                {
+                                    key: item[key]
+                                    for key in ("source", "revision", "original")
+                                }
+                            ]
+                        )
+                        for item in items
+                    ]
+                    first = await api.post("/api/delete", json=missing)
+                    if case == "trash-link":
+                        assert first.status_code == 409
+                        assert set(other.iterdir()) == {other / "other-session"}
+                        return
+                    assert first.status_code == 200
+                    (removed,) = first.json()
+                    assert removed["missing"]
+                    review = (await api.post("/api/delete", json=source)).json()
+                    assert review["outputs"][0]["downstream"] == ["child.png"]
+                    assert original.exists()
+                    response = await api.post(
+                        "/api/delete",
+                        json=dict(**source, confirmation=review["confirmation"]),
+                    )
+                    assert response.status_code == 200
+                    snapshot = (await api.get("/api/project")).json()
+                    assert (
+                        not snapshot["images"] and snapshot["trash"] == response.json()
+                    )
+                    assert not discover(root)
+                    assert not discover(root, read_only=True)
+                    assert "source.png" not in gc_cli("--budget-bytes", "0")
+                    entry = snapshot["trash"][1]
+                    folder = trash / entry["token"]
+                    stored = folder / original.name
+                    assert stored.read_bytes() == before[original]
+                    if case == "purge":
+                        (folder / "private").write_text("untouched")
+                    elif case == "changed":
+                        stored.write_bytes(b"replacement")
+                    elif case == "symlink":
+                        moved = folder.rename(other / "moved")
+                        folder.symlink_to(moved)
+                    elif case == "interrupted":
+                        restarted = create_app(root, client)
+                        async with restarted.router.lifespan_context(restarted):
+                            assert stored.exists()
+                        assert stored.exists()
+                    else:
+                        api.headers["x-steersman"] = "undo"
+                        undo = "/api/undo/" + entry["token"]
+                        if case == "collision":
+                            original.write_bytes(b"replacement")
+                            assert (await api.post(undo)).status_code == 409
+                            assert (
+                                original.read_bytes() == b"replacement"
+                                and stored.exists()
+                            )
+                            original.unlink()
+                        assert (await api.post(undo)).status_code == 200
+                        assert (await api.post(undo)).status_code == 409
+                        assert (
+                            await api.post("/api/undo/" + removed["token"])
+                        ).status_code == 200
+                        assert (await api.get("/api/project")).json()["images"] == items
+                        assert (await api.get(items[1]["original"])).content == before[
+                            original
+                        ]
+                        assert all(p.read_bytes() == data for p, data in before.items())
+                if case == "changed":
+                    assert stored.read_bytes() == b"replacement"
+                    assert stored.with_suffix(".json").exists()
+                elif case == "symlink":
+                    assert stored.read_bytes() == before[original]
+                elif case == "purge":
+                    assert list(folder.iterdir()) == [folder / "private"]
+                else:
+                    assert not folder.exists()
+                assert leftover.read_text() == "{}"
+
+    asyncio.run(check())

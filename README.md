@@ -28,20 +28,30 @@ to that image’s companion, even without an original or a ComfyUI connection.
 Avoid concurrent external edits or directory changes while saving. If another
 tab saved first, reload. Restart to rescan after external edits.
 
-Choose **Select**, toggle tiles with Space or a click, then choose **Review
-deletion**. Selections survive filter changes. Check the full list, including
-hidden selections, before choosing **Delete permanently**. Anyone with server
-access can remove selected originals, cached previews and companion files,
-including favorites and history for missing originals. Unlike garbage collection,
-this removes the information needed for Replay. Dependent outputs stay in place.
-Warnings follow recorded source paths through valid companions in this project
-only. Matching is case-sensitive, even on case-insensitive filesystems, so a
-source recorded with different capitalization may be missed. Other projects
-may also use these files.
+### Delete and Undo
 
-Avoid concurrent filesystem changes during deletion. The server rechecks the
-selection and dependencies before deleting files. A filesystem failure during
-deletion can leave partial results. Restart to rescan before trying again.
+Choose **Select**, toggle tiles with Space or a click, then click **Delete** or
+press the Delete key. Selections survive filter changes, including hidden
+items. In the viewer, Delete moves only the current image. Anyone with server
+access can move outputs to **Trash**, including favorites and missing originals.
+
+Only a risk to another output’s Replay prompts for confirmation. Warnings follow
+recorded source paths through this project, including outputs already in this
+server’s Trash. Matching is case-sensitive. Other projects and differently
+capitalized references may be missed. Dependents stay in place.
+
+**Undo in Trash before stopping the server.** Closing or reloading a tab keeps
+Trash. Graceful shutdown (including Ctrl+C) permanently removes this session’s
+trashed originals, recognized previews and companion history. Unlike garbage
+collection, this removes the records needed for Replay. Undo refuses to
+overwrite files. Resolve conflicts and retry before shutdown.
+
+Keep the project idle during moves. Trash requires hard links on the same
+filesystem. A failed move can leave files in either or both locations.
+After an interruption, inspect the reserved `.steersman-trash` directory
+before running GC. Each output’s folder mirrors its project paths. Recover
+files manually to their corresponding locations without overwriting existing
+files. Later servers ignore old folders and never empty them.
 
 ## Generator
 

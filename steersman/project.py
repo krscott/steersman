@@ -16,6 +16,7 @@ from steersman.companion import Companion, Output, decode_json, validate_compani
 
 _LOG = logging.getLogger(__name__)
 _CACHE = ".steersman-previews"
+TRASH = ".steersman-trash"
 _SIZE = 512
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 
@@ -143,8 +144,8 @@ def discover(
         _LOG.warning("%s", error)
 
     for directory, dirs, files in start.walk(on_error=on_error):
-        if directory == root and _CACHE in dirs:
-            dirs.remove(_CACHE)
+        if directory == root:
+            dirs[:] = [name for name in dirs if name not in {_CACHE, TRASH}]
         for name in files:
             path = directory / name
             if path.suffix != ".json":
