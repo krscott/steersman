@@ -132,8 +132,9 @@ repeat the command with the printed `--apply TOKEN`. A changed selection or
 file revision requires a new dry run. Removal proceeds file by file and can
 stop partway through. Keep backups. Replay can produce different results.
 
-GC leaves companions, previews, favorites and recorded sources in place. It
-requires consistent batch companions, a matching recorded result, a current preview, intact project-local
+GC leaves companions, previews, favorites and sources recorded in this project
+in place. It cannot detect references from other projects. GC requires
+consistent batch companions, a matching result, a current preview, intact project-local
 source images and verified model pins for recorded models. Supply the local
 model tree with `--models-dir` for those checks. Unsupported or disconnected
 model loaders can prevent collection. GC also skips unknown node types with

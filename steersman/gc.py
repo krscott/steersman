@@ -18,16 +18,6 @@ from steersman.project import Entry, discover, revision
 from steersman.registry import ModelName
 from steersman.replay import open_parent, plan, read_image
 
-_MEDIA_LOADERS = (
-    "LoadImage",
-    "LoadImageMask",
-    "LoadImageOutput",
-    "LoadLatent",
-    "LoadAudio",
-    "LoadVideo",
-    "Load3D",
-)
-
 
 def _regular(path: Path) -> os.stat_result:
     with open_parent(path) as parent:
@@ -40,6 +30,9 @@ def _regular(path: Path) -> os.stat_result:
 def _models(output: Output, root: Path | None, verified: dict[ModelName, str]) -> bool:
     required: set[ModelName] = set()
     for node in output.prompt.values():
+        # The legacy checkpoint loader also reads an unpinned configuration file.
+        if node.class_type == "CheckpointLoader":
+            return False
         spec = MODEL_LOADERS.get(node.class_type)
         if (
             not spec
@@ -106,9 +99,7 @@ def _reason(
             return "untracked media input"
         inputs = plan(path, lambda _: record, set())[path].inputs
         loaders = {
-            key
-            for key, node in output.prompt.items()
-            if node.class_type in _MEDIA_LOADERS
+            key for key, node in output.prompt.items() if node.class_type == "LoadImage"
         }
         if loaders != inputs.keys() or len(inputs) != len(output.sources):
             return "untracked media input"
@@ -170,7 +161,7 @@ def _consistent(batch: list[Entry]) -> bool:
         if (
             not result
             or result.node not in output.prompt
-            or output.prompt[result.node].class_type in _MEDIA_LOADERS
+            or output.prompt[result.node].class_type == "LoadImage"
             or output.prompt[result.node].class_type in MODEL_LOADERS
             or output.prompt != first.prompt
             or output.model_pins != first.model_pins

@@ -462,11 +462,19 @@ def test_gc_model_identity(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
     ]
     metadata.write_text(json.dumps(data))
     assert "--apply" not in gc_cli("--budget-bytes", "0")
+    simple = output["prompt"]["2"]
+    output["prompt"]["2"] = dict(
+        class_type="CheckpointLoader",
+        inputs=dict(ckpt_name=model.name, config_name="absent.yaml"),
+    )
+    original = metadata.read_bytes()
+    metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli(*args)
+    output["prompt"]["2"] = simple
     output["prompt"]["3"] = dict(
         class_type="VAELoader", inputs=dict(vae_name=model.name)
     )
     output["prompt"]["1"]["inputs"]["vae"] = ["3", 0]
-    original = metadata.read_bytes()
     metadata.write_text(json.dumps(data))
     assert "--apply" not in gc_cli(*args)
     metadata.write_bytes(original)
