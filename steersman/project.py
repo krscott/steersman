@@ -147,11 +147,13 @@ def discover(
                     continue
                 data = path.read_bytes()
                 obj = decode_json(data, reject_duplicates=read_only)
-                match obj:
-                    case {"extra": {"steersman_output": _}}:
-                        record = validate_companion(obj)
-                    case _:
-                        continue
+                if read_only:
+                    match obj:
+                        case {"extra": {"steersman_output": _}}:
+                            pass
+                        case _:
+                            continue
+                record = validate_companion(obj)
             except (OSError, ValueError, RecursionError, OverflowError) as error:
                 if read_only and isinstance(error, OSError):
                     raise
