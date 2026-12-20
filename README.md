@@ -14,8 +14,9 @@ a trusted machine. Other local users can reach the server.
 
 Steersman scans the project at startup. Restart to pick up external changes. The gallery
 shows tracked PNG, JPEG, GIF and WebP images and their generation details
-even when ComfyUI is offline. Open a tile with Enter, use Left and Right to
-browse and Escape to close. If an original is missing, the viewer uses the
+even when ComfyUI is offline. Tap, double-click or press Enter to open a
+tile. Use Left and Right to browse and Escape to close. The viewer selects
+the current image as you browse. If an original is missing, the viewer uses the
 last saved preview when available. See [Project discovery](#project-discovery)
 for preview storage and trust assumptions. Anyone with server access can read
 the listed images, previews and metadata and edit tags and favorites.
@@ -30,10 +31,18 @@ tab saved first, reload. Restart to rescan after external edits.
 
 ### Delete and Undo
 
-Choose **Select**, toggle tiles with Space or a click, then click **Delete** or
-press the Delete key. Selections survive filter changes, including hidden
-items. In the viewer, Delete moves only the current image. Anyone with server
-access can move outputs to **Trash**, including favorites and missing originals.
+Click a tile to select just that image. Ctrl-click or Cmd-click toggles it.
+Shift-click selects a range in the filtered gallery. Space toggles a
+focused tile and Shift+Space selects a range.
+
+On touchscreens, hold a tile to start selecting with that image, or choose
+**Select**. In this mode, taps and clicks toggle images. Choose **Open** to
+view a single selection or **Cancel selection** to clear the selection and exit.
+
+Click **Delete** or press the Delete key. Gallery deletion includes
+selected images hidden by filters. Check the hidden count first. In the viewer,
+Delete moves only the current image. Anyone with server access can move
+outputs to **Trash**, including favorites and missing originals.
 
 Only a risk to another output’s Replay prompts for confirmation. Warnings follow
 recorded source paths through this project, including selected outputs and
