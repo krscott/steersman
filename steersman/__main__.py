@@ -6,6 +6,7 @@ import httpx
 import uvicorn
 
 from steersman.comfyui import DEFAULT_URL, connect
+from steersman.gc import collect
 from steersman.lib import STATIC, create_app
 from steersman.model_files import download
 from steersman.registry import ModelName
@@ -16,7 +17,7 @@ def main() -> None:
         allow_abbrev=False, description="Serve a local Steersman project."
     )
     parser.add_argument(
-        "directory", nargs="?", default=".", help="defaults to the current directory"
+        "directory", nargs="?", help="defaults to the current directory"
     )
     parser.add_argument(
         "--comfy-url",
@@ -30,7 +31,45 @@ def main() -> None:
         metavar=("FOLDER", "NAME", "SHA256", "SOURCE"),
         help="Install one registered model into --models-dir and exit",
     )
+    parser.add_argument(
+        "--gc",
+        action="store_true",
+        help="Plan collection of tracked Originals in an explicit directory",
+    )
+    parser.add_argument(
+        "--older-than-days", type=int, help="Minimum Original age in days for --gc"
+    )
+    parser.add_argument(
+        "--budget-bytes", type=int, help="Target tracked Original bytes for --gc"
+    )
+    parser.add_argument(
+        "--apply", metavar="TOKEN", help="Apply a reviewed --gc dry run"
+    )
     args = parser.parse_args()
+    filters = [n for n in (args.older_than_days, args.budget_bytes) if n is not None]
+    if args.gc:
+        if not args.directory or args.download_model or not filters or min(filters) < 0:
+            parser.error(
+                "--gc requires an explicit directory and a nonnegative age or budget, without --download-model"
+            )
+        try:
+            root = Path(args.directory).absolute()
+            if root.resolve(strict=True) != root or not root.is_dir():
+                parser.error("Use a real project directory without symlinks or ..")
+            collect(
+                root,
+                days=args.older_than_days,
+                budget=args.budget_bytes,
+                models=Path(args.models_dir).absolute() if args.models_dir else None,
+                apply=args.apply,
+            )
+        except (ValueError, OSError, RuntimeError) as error:
+            parser.error(str(error))
+        return
+    if filters or args.apply is not None:
+        parser.error("Collection options require --gc")
+    if args.directory is None:
+        args.directory = "."
     if args.models_dir == "":
         parser.error("--models-dir cannot be empty")
     models_dir = Path(args.models_dir) if args.models_dir is not None else None

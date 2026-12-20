@@ -12,7 +12,7 @@ from typing import Any, cast
 from steersman.comfyui import ComfyUI, Document
 from steersman.companion import ModelReference
 from steersman.form import Form, media_fields
-from steersman.model_files import MODEL_LOADERS, output_classes
+from steersman.model_files import MODEL_LOADERS, model_field, output_classes
 
 # The upstream modules lack type stubs. Keep their dynamic API at this boundary.
 _engine = import_module("comfy_cli.cql.engine")
@@ -190,18 +190,7 @@ def _models(workflow: dict[str, Any], prompt: dict[str, Any]) -> list[ModelRefer
         for key, value in node["inputs"].items():
             if not isinstance(value, str) or not value.strip():
                 continue
-            if value in catalog or key.rstrip("0123456789") in {
-                "ckpt_name",
-                "unet_name",
-                "vae_name",
-                "clip_name",
-                "lora_name",
-                "control_net_name",
-                "model_name",
-                "style_model_name",
-                "gligen_name",
-                "hypernetwork_name",
-            }:
+            if value in catalog or model_field(key):
                 names[value] = None
     return [ModelReference(name=name, sources=catalog.get(name, [])) for name in names]
 

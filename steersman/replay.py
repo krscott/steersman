@@ -2,8 +2,8 @@
 
 import os
 import stat
-from collections.abc import Callable
-from contextlib import ExitStack
+from collections.abc import Callable, Generator
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -96,18 +96,27 @@ def plan(
     return steps
 
 
+@contextmanager
+def open_parent(path: Path) -> Generator[int]:
+    """Pin the parent of an absolute path without following symlinks."""
+    with ExitStack() as stack:
+        flags = getattr(os, "O_PATH", 0) | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(path.anchor, flags)
+        stack.callback(os.close, parent)
+        for part in path.parts[1:-1]:
+            parent = os.open(
+                part,
+                flags,
+                dir_fd=parent,
+            )
+            stack.callback(os.close, parent)
+        yield parent
+
+
 def read_image(path: Path) -> Source:
     # Anchor each component to an open directory so a symlink swap cannot redirect a read.
     try:
-        with ExitStack() as stack:
-            parent = None
-            for part in path.parts[:-1]:
-                parent = os.open(
-                    part,
-                    getattr(os, "O_PATH", 0) | os.O_DIRECTORY | os.O_NOFOLLOW,
-                    dir_fd=parent,
-                )
-                stack.callback(os.close, parent)
+        with open_parent(path) as parent, ExitStack() as stack:
             fd = os.open(
                 path.name, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK, dir_fd=parent
             )

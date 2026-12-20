@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
-from steersman.companion import Companion, Output, parse_companion
+from steersman.companion import Companion, Output, decode_json, validate_companion
 
 _LOG = logging.getLogger(__name__)
 _CACHE = ".steersman-previews"
@@ -35,7 +35,7 @@ def _stat(path: Path) -> stat_result | None:
         return None
 
 
-def _revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None:
+def revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None:
     # Reading a cached image may change its access time.
     if info is None:
         return None
@@ -43,7 +43,12 @@ def _revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None
 
 
 def _preview(
-    root: Path, original: Path, output: Output, source: stat_result | None
+    root: Path,
+    original: Path,
+    output: Output,
+    source: stat_result | None,
+    *,
+    read_only: bool,
 ) -> Path | None:
     if original.suffix.lower() not in IMAGE_SUFFIXES:
         return None
@@ -67,6 +72,9 @@ def _preview(
                     raise ValueError(f"Unexpected preview file {path}")
                 try:
                     saved.verify()
+                    if read_only:
+                        with Image.open(path, formats=["PNG"]) as check:
+                            check.load()
                 except (OSError, SyntaxError):
                     _LOG.warning("Damaged preview %s", path)
                 else:
@@ -74,9 +82,11 @@ def _preview(
                     stamp = saved.info.get("source")
         if source is None:
             return existing
-        version = f"{source.st_mtime_ns}:{source.st_size}:{source.st_ino}"
+        version = str(revision(source))
         if existing and stamp == version:
             return existing
+        if read_only:
+            return None
         with Image.open(original, formats=["PNG", "JPEG", "WEBP", "GIF"]) as image:
             # Pillow’s fast reduction step does not support 16-bit grayscale.
             image.thumbnail(
@@ -99,25 +109,31 @@ def _preview(
         with NamedTemporaryFile(dir=cache, delete_on_close=False) as temp:
             thumb.save(temp, format="PNG", pnginfo=info)
             temp.flush()
-            if _revision(_stat(path)) != _revision(cached):
+            if revision(_stat(path)) != revision(cached):
                 raise ValueError(f"Preview changed during scan: {path}")
             Path(temp.name).replace(path)
         return path
     except Exception as error:
         # Image plugins can raise format-specific exceptions for damaged data.
         _LOG.warning("Cannot preview %s: %s", original, error)
-        return existing
+        return None if read_only else existing
 
 
-def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
+def discover(
+    root: Path, *, batch: Path | None = None, read_only: bool = False
+) -> dict[Path, Entry]:
     """Index by expected original path, even when the original is missing."""
     start = batch or root
     if not stat.S_ISDIR(start.lstat().st_mode):
         raise NotADirectoryError(start)
     index: dict[Path, Entry] = {}
-    for directory, dirs, files in start.walk(
-        on_error=lambda error: _LOG.warning("%s", error)
-    ):
+
+    def on_error(error: OSError) -> None:
+        if read_only:
+            raise error
+        _LOG.warning("%s", error)
+
+    for directory, dirs, files in start.walk(on_error=on_error):
         if directory == root and _CACHE in dirs:
             dirs.remove(_CACHE)
         for name in files:
@@ -126,10 +142,25 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
                 continue
             try:
                 if not (metadata := _stat(path)) or not stat.S_ISREG(metadata.st_mode):
+                    if read_only:
+                        raise ValueError("Expected regular JSON")
                     continue
                 data = path.read_bytes()
-                record = parse_companion(data)
+                obj = decode_json(data, reject_duplicates=read_only)
+                if read_only:
+                    match obj:
+                        case {"extra": {"steersman_output": _}}:
+                            pass
+                        case _:
+                            continue
+                record = validate_companion(obj)
             except (OSError, ValueError, RecursionError, OverflowError) as error:
+                if read_only and isinstance(error, OSError):
+                    raise
+                if read_only:
+                    raise ValueError(
+                        f"Cannot verify dependencies. Check malformed companion {path}"
+                    ) from error
                 _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
             output = record.extra.steersman_output
@@ -139,12 +170,14 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
                 if source and not stat.S_ISREG(source.st_mode):
                     source = None
             except OSError as error:
+                if read_only:
+                    raise
                 _LOG.warning("Cannot inspect %s: %s", original, error)
                 source = None
             index[original] = Entry(
                 record,
                 hashlib.sha256(data).digest(),
                 source is not None,
-                _preview(root, original, output, source),
+                _preview(root, original, output, source, read_only=read_only),
             )
     return index
