@@ -308,7 +308,7 @@ def _tracked(
     root: Path, name: str, *, favorite: bool = False, source: Path | None = None
 ) -> Path:
     path = root / f"{name}.png"
-    Image.new("RGB", (12, 12)).save(path)
+    Image.new("RGB", (12, 12), "red" if source else "green").save(path)
     data = json.loads(_companion(".png"))
     extra = data["extra"]
     output = extra["steersman_output"]
@@ -469,3 +469,74 @@ def test_gc_model_identity(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
     with pytest.raises(SystemExit):
         gc_cli(*args, "--apply", token)
     assert path.exists()
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_gc_ambiguous_metadata(
+    tmp_path: Path, gc_cli: Callable[..., str], duplicate: bool
+) -> None:
+    source = _tracked(tmp_path, "source")
+    consumer = _tracked(tmp_path, "consumer", source=source)
+    discover(tmp_path)
+    metadata = consumer.with_suffix(".json")
+    bad = metadata.read_text().replace(
+        '"favorite": false',
+        '"favorite": true, "favorite": false' if duplicate else '"favorite": 1',
+    )
+    metadata.write_text(bad)
+    with pytest.raises(SystemExit):
+        gc_cli("--budget-bytes", "0")
+    assert source.exists() and consumer.exists()
+
+
+def test_gc_batch_positions(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    first = _tracked(tmp_path, "first")
+    second = _tracked(tmp_path, "second")
+    for i, path in enumerate([first, second]):
+        metadata = path.with_suffix(".json")
+        data = json.loads(metadata.read_bytes())
+        data["extra"]["steersman_output"].update(
+            batch_size=2, batch_id="batch", batch_index=i
+        )
+        metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+    data = json.loads(second.with_suffix(".json").read_bytes())
+    data["extra"]["steersman_result"]["index"] = 1
+    second.with_suffix(".json").write_text(json.dumps(data))
+    assert "2 Originals" in gc_cli("--budget-bytes", "0")
+
+
+@pytest.mark.parametrize(
+    "problem", ["missing", "cycle", "latent", "stale", "truncated", "moved"]
+)
+def test_gc_uncertain_recovery(
+    tmp_path: Path, gc_cli: Callable[..., str], problem: str
+) -> None:
+    path = _tracked(tmp_path, "original")
+    metadata = path.with_suffix(".json")
+    discover(tmp_path)
+    (tmp_path / "notes.json").write_text('{"note":"steersman_output"}')
+    if problem == "truncated":
+        (tmp_path / "lost.json").write_bytes(metadata.read_bytes()[:60])
+        with pytest.raises(SystemExit):
+            gc_cli("--budget-bytes", "0")
+        return
+    if problem == "moved":
+        consumer = _tracked(tmp_path, "consumer", source=path)
+        album = tmp_path / "album"
+        album.mkdir()
+        consumer.with_suffix(".json").rename(album / "consumer.json")
+    elif problem == "stale":
+        info = path.stat()
+        path.write_bytes(path.read_bytes())
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    else:
+        data = json.loads(metadata.read_bytes())
+        node = data["extra"]["steersman_output"]["prompt"]["1"]
+        if problem == "latent":
+            node.update(class_type="LoadLatent", inputs=dict(latent="file.latent"))
+        else:
+            node["inputs"]["images"] = ["1" if problem == "cycle" else "2", 0]
+        metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")

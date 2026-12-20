@@ -178,8 +178,32 @@ def _finite(token: str) -> float:
     return value
 
 
+def unique_object(
+    pairs: list[tuple[str, pydantic.JsonValue]],
+) -> dict[str, pydantic.JsonValue]:
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("Duplicate JSON keys")
+    return obj
+
+
+def decode_json(
+    data: str | bytes, *, reject_duplicates: bool = False
+) -> pydantic.JsonValue:
+    obj: pydantic.JsonValue = json.loads(
+        data,
+        parse_float=_finite,
+        parse_constant=_finite,
+        object_pairs_hook=unique_object if reject_duplicates else None,
+    )
+    return obj
+
+
 def parse_companion(data: str | bytes) -> Companion:
-    obj: object = json.loads(data, parse_float=_finite, parse_constant=_finite)
+    return validate_companion(decode_json(data))
+
+
+def validate_companion(obj: object) -> Companion:
     match obj:
         case {"version": 0.4}:
             return Workflow04.model_validate(obj)

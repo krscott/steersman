@@ -12,7 +12,7 @@ from tempfile import NamedTemporaryFile
 from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
-from steersman.companion import Companion, Output, parse_companion
+from steersman.companion import Companion, Output, decode_json, validate_companion
 
 _LOG = logging.getLogger(__name__)
 _CACHE = ".steersman-previews"
@@ -35,7 +35,7 @@ def _stat(path: Path) -> stat_result | None:
         return None
 
 
-def _revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None:
+def revision(info: stat_result | None) -> tuple[int, int, int, int, int] | None:
     # Reading a cached image may change its access time.
     if info is None:
         return None
@@ -82,7 +82,7 @@ def _preview(
                     stamp = saved.info.get("source")
         if source is None:
             return existing
-        version = f"{source.st_mtime_ns}:{source.st_size}:{source.st_ino}"
+        version = str(revision(source))
         if existing and stamp == version:
             return existing
         if read_only:
@@ -109,7 +109,7 @@ def _preview(
         with NamedTemporaryFile(dir=cache, delete_on_close=False) as temp:
             thumb.save(temp, format="PNG", pnginfo=info)
             temp.flush()
-            if _revision(_stat(path)) != _revision(cached):
+            if revision(_stat(path)) != revision(cached):
                 raise ValueError(f"Preview changed during scan: {path}")
             Path(temp.name).replace(path)
         return path
@@ -142,12 +142,23 @@ def discover(
                 continue
             try:
                 if not (metadata := _stat(path)) or not stat.S_ISREG(metadata.st_mode):
+                    if read_only:
+                        raise ValueError("Expected regular JSON")
                     continue
                 data = path.read_bytes()
-                record = parse_companion(data)
+                obj = decode_json(data, reject_duplicates=read_only)
+                match obj:
+                    case {"extra": {"steersman_output": _}}:
+                        record = validate_companion(obj)
+                    case _:
+                        continue
             except (OSError, ValueError, RecursionError, OverflowError) as error:
                 if read_only and isinstance(error, OSError):
                     raise
+                if read_only:
+                    raise ValueError(
+                        f"Cannot verify dependencies. Check malformed companion {path}"
+                    ) from error
                 _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
             output = record.extra.steersman_output

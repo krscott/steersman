@@ -34,6 +34,7 @@ from steersman.companion import (
     Text,
     companion_path,
     parse_companion,
+    unique_object,
 )
 from steersman.exporter import export_with_catalog
 from steersman.form import media_fields, read_form
@@ -334,13 +335,6 @@ def _exact_float(token: str) -> float:
     return value
 
 
-def _unique_object(pairs: list[tuple[str, JsonValue]]) -> dict[str, JsonValue]:
-    obj = dict(pairs)
-    if len(obj) != len(pairs):
-        raise ValueError("Duplicate JSON keys")
-    return obj
-
-
 def _update_metadata(directory: Path, path: Path, edit: Metadata) -> str:
     digest = bytes.fromhex(edit.revision)
     data = _read_companion(directory, path, digest)
@@ -348,7 +342,7 @@ def _update_metadata(directory: Path, path: Path, edit: Metadata) -> str:
     try:
         # Keep extensions and omitted optional fields exactly as supplied.
         graph = json.loads(
-            data, object_pairs_hook=_unique_object, parse_float=_exact_float
+            data, object_pairs_hook=unique_object, parse_float=_exact_float
         )
         output = graph["extra"]["steersman_output"]
         output.update(tags=edit.tags, favorite=edit.favorite)

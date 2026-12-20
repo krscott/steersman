@@ -100,12 +100,13 @@ def plan(
 def open_parent(path: Path) -> Generator[int]:
     """Pin the parent of an absolute path without following symlinks."""
     with ExitStack() as stack:
-        parent = os.open(path.anchor, os.O_DIRECTORY | os.O_NOFOLLOW)
+        flags = getattr(os, "O_PATH", 0) | os.O_DIRECTORY | os.O_NOFOLLOW
+        parent = os.open(path.anchor, flags)
         stack.callback(os.close, parent)
         for part in path.parts[1:-1]:
             parent = os.open(
                 part,
-                getattr(os, "O_PATH", 0) | os.O_DIRECTORY | os.O_NOFOLLOW,
+                flags,
                 dir_fd=parent,
             )
             stack.callback(os.close, parent)
