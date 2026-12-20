@@ -20,6 +20,8 @@ from pydantic import (
     field_validator,
 )
 
+MODEL_FOLDER = r"^[a-zA-Z0-9_-]+$"
+
 type Document = dict[str, JsonValue]
 
 
@@ -159,6 +161,13 @@ def _workflow_path(path: str) -> bool:
 @dataclass(frozen=True)
 class ComfyUI:
     _http: httpx.Client
+
+    def model_names(self, folder: str) -> list[str]:
+        if not re.fullmatch(MODEL_FOLDER, folder):
+            raise ValueError("Expected a ComfyUI model folder")
+        response = self._http.get(f"models/{folder}").raise_for_status()
+        # Keep escaped surrogates until individual filenames can be validated.
+        return _paths.validate_python(response.json(), strict=True)
 
     def workflows(self) -> list[str]:
         response = self._http.get(
