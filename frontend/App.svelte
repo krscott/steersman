@@ -556,7 +556,7 @@
       {#if detail}
         {#key detail}
           {@const item = detail}
-          <section>
+          <section tabindex="-1">
             <h2>{item.name}</h2>
             <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
             {#if item.replay}
