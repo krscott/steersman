@@ -20,8 +20,8 @@
 <script lang="ts">
   import { onMount } from 'svelte'
 
-  type Field = { key: string, kind: 'text' | 'integer' | 'number' | 'boolean', value: string }
-  type Workflow = { matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
+  type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'number' | 'boolean', value: string, file?: File }
+  type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
   let { busy = $bindable(), onPending, onSaved, replaying }: { busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
@@ -89,11 +89,11 @@
   }
   onMount(() => { void load() })
 
-  function post<T>(action: 'generate' | 'save', {path, revision}: Workflow, values: Record<string, string>) {
+  function post<T>(action: 'generate' | 'save', {path, revision}: Workflow, values: Record<string, string>, uploads?: Record<string, string>) {
     return request<T>('/api/' + action, {
       method: 'POST',
       headers: {'Content-Type': 'application/json', 'X-Steersman': action},
-      body: JSON.stringify({path, revision, values, name: action === 'save' ? name : undefined})
+      body: JSON.stringify({path, revision, values, uploads, name: action === 'save' ? name : undefined})
     })
   }
 
@@ -116,12 +116,42 @@
       }
       return
     }
+    const uploads = new Map<string, string>()
+    pending = 'Reading source images…'
+    try {
+      for (const field of workflow.fields) {
+        if (field.kind !== 'media') continue
+        if (!field.file) {
+          error = 'Choose a local image for ' + field.key
+          return
+        }
+        const bytes = await field.file.arrayBuffer()
+        const expected = workflow.sources[field.key]?.sha256
+        if (expected) {
+          const digest = await crypto.subtle.digest('SHA-256', bytes)
+          const actual = Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('')
+          if (actual !== expected && !confirm('Source image differs from the recorded file for ' + field.key + '. Upload this image and generate?')) return
+        }
+        const reader = new FileReader()
+        const url = await new Promise<string>((resolve, reject) => {
+          reader.onload = () => resolve(String(reader.result))
+          reader.onerror = reject
+          reader.readAsDataURL(new Blob([bytes]))
+        })
+        uploads.set(field.key, url.split(',')[1])
+      }
+    } catch {
+      error = 'Couldn’t read source images. Choose the files again.'
+      return
+    } finally {
+      pending = ''
+    }
     const size = Number(workflow.batch_key === null ? workflow.batch_size : values[workflow.batch_key])
     const count = Number.isInteger(size) && size > 0 && size <= 32 ? size : 1
     pending = count === 1 ? 'Generating…' : `Generating ${count} images…`
     onPending(count)
     try {
-      const results = await post<GalleryImage[]>(action, workflow, values)
+      const results = await post<GalleryImage[]>(action, workflow, values, Object.fromEntries(uploads))
       onSaved(results)
       saved = results.length === 1 ? 'Saved 1 image' : `Saved ${results.length} images`
     } catch {
@@ -148,9 +178,15 @@
   </div>
   {#if workflow}
     {#if copied}<p>Copied from {copied}. Generate creates a new batch.</p>{/if}
-    {#each workflow.fields as field}
+    {#each workflow.fields as field (field)}
       <label>{field.key}
-        {#if field.kind === 'boolean'}
+        {#if field.kind === 'media'}
+          {#if workflow.sources[field.key]?.path}
+            <small>Recorded source path<br />{workflow.sources[field.key].path}</small>
+          {/if}
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onchange={event => field.file = event.currentTarget.files?.[0]} />
+          <small>Generate uploads this image to ComfyUI and saves a copy with the batch.</small>
+        {:else if field.kind === 'boolean'}
           <select bind:value={field.value}>
             <option value="true">True</option>
             <option value="false">False</option>
@@ -169,6 +205,9 @@
       <label>New workflow name (without .json)
         <input type="text" maxlength="80" bind:value={name} />
       </label>
+      {#if workflow.fields.some(field => field.kind === 'media')}
+        <p>Save keeps the recorded ComfyUI image names. Only Generate uploads selected files.</p>
+      {/if}
       <button disabled={!name || replaying} onclick={() => run('save')}>Save to ComfyUI</button>
     {/if}
   {:else if !paths.length && !pending && !error}
@@ -187,6 +226,7 @@
   .picker { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: .5rem }
   fieldset > * { margin-bottom: 1rem }
   input, textarea, select { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; font-size: .95rem; color: inherit; background: #191c20; border: 1px solid #555e67; padding: .6rem; border-radius: .4rem }
+  small { overflow-wrap: anywhere }
   textarea { resize: vertical }
   .run { background: #93dbcc; color: #141619; font-weight: 600; width: 100% }
   .run:hover:enabled { background: #a7efdf }

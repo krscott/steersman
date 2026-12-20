@@ -212,6 +212,18 @@ class ComfyUI:
         response = self._http.get("object_info").raise_for_status()
         return _document.validate_json(response.content)
 
+    def upload_image(self, name: str, data: bytes) -> None:
+        response = self._http.post(
+            "upload/image", files={"image": (name, data, "application/octet-stream")}
+        ).raise_for_status()
+        ref = _document.validate_json(response.content)
+        if (
+            ref.get("name") != name
+            or ref.get("subfolder") != ""
+            or ref.get("type") != "input"
+        ):
+            raise ValueError("Unexpected ComfyUI upload destination")
+
     def submit(self, prompt: Document) -> Submission:
         """Queue an API-format prompt once. Never retry an ambiguous submission."""
         response = self._http.post("prompt", json={"prompt": prompt}).raise_for_status()

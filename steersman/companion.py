@@ -52,6 +52,11 @@ class PromptNode(_Extensible):
     inputs: Object
 
 
+class SourceMedia(_Record):
+    path: Text
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
+
+
 class Output(_Record):
     version: int = Field(ge=1, le=1)
     original_suffix: Annotated[str, AfterValidator(_media_suffix)] = Field(
@@ -61,6 +66,9 @@ class Output(_Record):
     batch_size: int = Field(gt=0)
     batch_index: int = Field(ge=0)
     resolved_inputs: Object
+    sources: dict[Text, SourceMedia] = Field(
+        default_factory=dict, exclude_if=lambda value: not value
+    )
     seed: Annotated[int, Field(ge=0)] | None
     prompt: dict[Text, PromptNode] = Field(min_length=1)
     models: list[ModelReference]
