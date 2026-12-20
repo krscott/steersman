@@ -23,7 +23,12 @@ the listed images, previews and metadata and edit tags and favorites.
 
 Search matches part of a filename, batch, seed, model, tag or resolved input
 regardless of case. Combine it with an exact tag and **Favorites**. The viewer
-browses the results as they were when opened. Toggle **Favorite**, enter a
+browses the results as they were when opened.
+
+Select one visible image to inspect **Details** on the right (at the bottom
+on smaller screens). Use **Details** to collapse or expand the panel. It follows
+the viewer selection when you return. From here, copy inputs to the Generator
+or review Replay options for a missing original. Toggle **Favorite**, enter a
 tag and press Enter, or click a tag to remove it. Each edit saves immediately
 to that image’s companion, even without an original or a ComfyUI connection.
 Avoid concurrent external edits or directory changes while saving. If another
@@ -75,7 +80,7 @@ Choose a saved workflow. [Form](#workflow-forms) fields start with saved
 values. Without a form, Generate runs the saved settings. Refresh reloads
 the list and discards edits.
 
-Open a trusted gallery image and choose **Copy to Generator** to replace the
+Select a trusted gallery image and choose **Copy to Generator** to replace the
 current form with its companion’s workflow and resolved settings. This needs
 ComfyUI’s node definitions, even when the original or saved workflow is gone.
 Copy submits nothing. **Generate** creates a new batch and leaves the source
@@ -125,7 +130,7 @@ in `extra.steersman_output.sources`. Replay resolves relative paths from each co
 
 ## Replay
 
-Open a missing image and choose **Replay to restore original**. Only replay
+Select a missing image and choose **Replay to restore original**. Only replay
 trusted projects. ComfyUI executes the companion’s saved API prompt, including
 custom nodes, even if the saved workflow is gone. Make sure the referenced
 models, nodes and input files are available. Replay never installs workflows
