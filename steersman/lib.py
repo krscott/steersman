@@ -405,6 +405,8 @@ def create_app(
     directory: Path, client: ComfyUI, *, models_dir: Path | None = None
 ) -> FastAPI:
     directory = directory.resolve(strict=True)
+    # Project reads can run during writes. Publish each transfer as one change.
+    transfer = Lock()
     trash: dict[str, tuple[deletion.Trashed, GalleryImage]] = {}
 
     @asynccontextmanager
@@ -896,8 +898,9 @@ def create_app(
             try:
                 for source, move in zip(chosen, moves, strict=True):
                     moved = replace(move, target=move.move(directory))
-                    _, item = sources.pop(source)
-                    trash[move.folder.name] = moved, item
+                    with transfer:
+                        _, item = sources.pop(source)
+                        trash[move.folder.name] = moved, item
             except (OSError, ValueError):
                 raise HTTPException(
                     409,
@@ -913,7 +916,7 @@ def create_app(
                 name=item.name,
                 missing=item.original is None,
             )
-            for token, (_, item) in trash.copy().items()
+            for token, (_, item) in trash.items()
         ]
 
     @app.post("/api/undo/{token}")
@@ -931,24 +934,26 @@ def create_app(
                     409,
                     "Cannot undo. Check for conflicts or changed files. Recover from .steersman-trash before stopping the server.",
                 ) from None
-            del trash[token]
-            move.cleanup(directory)
             if item.original and target.original:
                 files[item.original] = target.path, target.original
             if item.preview and target.preview:
                 files[item.preview] = target.preview
-            sources[item.source] = target, item
+            with transfer:
+                sources[item.source] = target, item
+                del trash[token]
+            move.cleanup(directory)
             return item
 
     @app.get("/api/project")
     def project() -> Project:
-        return Project(
-            trash=trash_items(),
-            name=_label(Path(directory.name or directory.anchor)),
-            images=[
-                pair[1] for source in order.copy() if (pair := sources.get(source))
-            ],
-        )
+        with transfer:
+            return Project(
+                trash=trash_items(),
+                name=_label(Path(directory.name or directory.anchor)),
+                images=[
+                    pair[1] for source in order.copy() if (pair := sources.get(source))
+                ],
+            )
 
     @app.get("/api/images/{token}")
     def image(token: str) -> Response:
