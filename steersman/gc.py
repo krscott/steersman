@@ -212,7 +212,7 @@ def collect(
     models: Path | None,
     apply: str | None,
 ) -> None:
-    index = discover(root, read_only=True)
+    index = discover(root, mode="gc")
     sources: set[Path] = set()
     source_hashes: set[str] = set()
     batches: dict[str, list[Entry]] = defaultdict(list)

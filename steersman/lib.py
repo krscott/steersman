@@ -1,12 +1,14 @@
 import base64
 import hashlib
 import json
+import logging
 import math
 import os
 import secrets
 import stat
-from collections.abc import Generator
-from contextlib import ExitStack, contextmanager
+from collections.abc import AsyncGenerator, Generator
+from contextlib import ExitStack, asynccontextmanager, contextmanager
+from dataclasses import replace
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -20,6 +22,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, JsonValue
 
+from steersman import deletion
 from steersman.comfyui import (
     ComfyUI,
     Document,
@@ -75,7 +78,15 @@ class GalleryImage(Metadata):
     changed: bool | None = False
 
 
+class TrashItem(BaseModel):
+    token: str
+    source: str
+    name: str
+    missing: bool
+
+
 class Project(BaseModel):
+    trash: list[TrashItem]
     name: str
     images: list[GalleryImage]
 
@@ -394,24 +405,32 @@ def create_app(
     directory: Path, client: ComfyUI, *, models_dir: Path | None = None
 ) -> FastAPI:
     directory = directory.resolve(strict=True)
-    app = FastAPI(openapi_url=None)
+    # Project reads can run during writes. Publish each transfer as one change.
+    transfer = Lock()
+    trash: dict[str, tuple[deletion.Trashed, GalleryImage]] = {}
+
+    @asynccontextmanager
+    async def lifespan(_: FastAPI) -> AsyncGenerator[None]:
+        yield
+        for entry, _item in trash.values():
+            try:
+                entry.purge(directory)
+            except (ValueError, OSError):
+                logging.exception(
+                    "Cannot empty Trash entry %s. Check files manually.", entry.folder
+                )
+
+    app = FastAPI(openapi_url=None, lifespan=lifespan)
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
-    sources: dict[str, tuple[Path, GalleryImage]] = {}
+    sources: dict[str, tuple[deletion.Target, GalleryImage]] = {}
 
-    def register(path: Path | None) -> str | None:
-        if path is None:
-            return None
-        try:
-            info = path.lstat()
-        except OSError:
-            return None
-        if not stat.S_ISREG(info.st_mode):
-            return None
+    def register(path: Path, info: os.stat_result) -> str:
         token = secrets.token_hex(16)
-        files[token] = path, info
-        return f"/api/images/{token}"
+        url = f"/api/images/{token}"
+        files[url] = path, info
+        return url
 
     def gallery_image(path: Path, entry: Entry) -> GalleryImage:
         output = entry.companion.extra.steersman_output
@@ -420,8 +439,8 @@ def create_app(
             source=source,
             revision=entry.companion_digest.hex(),
             name=_label(path.relative_to(directory)),
-            original=register(path) if entry.present else None,
-            preview=register(entry.preview),
+            original=register(path, entry.original) if entry.original else None,
+            preview=register(*entry.cached) if entry.cached else None,
             batch=f"{output.batch_id} · {output.batch_index + 1} of {output.batch_size}",
             seed=_seed(output.seed),
             inputs=json.dumps(output.resolved_inputs, indent=2, ensure_ascii=False)
@@ -432,7 +451,14 @@ def create_app(
             favorite=output.favorite,
             verified_position=entry.companion.extra.steersman_result is not None,
         )
-        sources[source] = path, item
+        target = deletion.Target(
+            path,
+            item.revision,
+            entry.metadata,
+            entry.original,
+            entry.cached,
+        )
+        sources[source] = target, item
         if not entry.present:
             item.replay = f"/api/replay/{source}"
         return item
@@ -496,8 +522,9 @@ def create_app(
         path: str, job: Job | None = None
     ) -> tuple[WorkflowForm, Export, Output]:
         # Gallery tokens cannot collide with saved workflow paths ending in .json.
-        if path in sources:
-            original, item = sources[path]
+        if pair := sources.get(path):
+            target, item = pair
+            original = target.path
             data = _read_companion(directory, original, bytes.fromhex(item.revision))
             graph: Document = json.loads(data)
             extra = graph["extra"]
@@ -619,14 +646,18 @@ def create_app(
         with reserve(request, "metadata"):
             if source not in sources:
                 raise HTTPException(409, "Image unavailable. Reload the gallery.")
-            path, item = sources[source]
+            target, item = sources[source]
+            path = target.path
             if item.revision != edit.revision:
                 raise HTTPException(409, "Metadata changed. Reload the gallery.")
             revision = _update_metadata(directory, path, edit)
             updated = item.model_copy(
                 update=dict(tags=edit.tags, favorite=edit.favorite, revision=revision)
             )
-            sources[source] = path, updated
+            target = replace(
+                target, revision=revision, metadata=companion_path(path).lstat()
+            )
+            sources[source] = target, updated
             return updated
 
     def restore(path: Path, item: GalleryImage, record: Companion) -> GalleryImage:
@@ -646,18 +677,17 @@ def create_app(
                         stream.write(data)
                     _check_target(directory, path, digest)
                     os.link(temp, path)
+                original = path.lstat()
+                if not stat.S_ISREG(original.st_mode):
+                    raise OSError
             except OSError:
                 raise HTTPException(
                     409,
                     "Couldn’t restore the original. Check for an existing file, disk space and write permissions. Restart to rescan.",
                 ) from None
             restored = item.model_copy()
-            restored.original = register(path)
-            if not restored.original:
-                raise HTTPException(
-                    409,
-                    "Restored file unavailable. Check the project and restart to rescan.",
-                )
+            restored.original = register(path, original)
+            target = replace(sources[item.source][0], original=original)
             restored.preview = None
             restored.changed = (
                 identity.sha256 != hashlib.sha256(data).hexdigest()
@@ -665,7 +695,7 @@ def create_app(
                 else None
             )
             restored.replay = None
-            sources[item.source] = path, restored
+            sources[item.source] = target, restored
             return restored
 
     @app.post("/api/replay/{token}")
@@ -675,8 +705,8 @@ def create_app(
         with reserve(request, "replay"):
             if token not in sources or not sources[token][1].replay:
                 raise HTTPException(409, "Replay unavailable. Reload the gallery.")
-            target = sources[token][0]
-            gallery = {path: item for path, item in sources.values()}
+            target = sources[token][0].path
+            gallery = {tracked.path: item for tracked, item in sources.values()}
 
             def load(path: Path) -> Companion:
                 return parse_companion(
@@ -815,18 +845,121 @@ def create_app(
                 order[:0] = [item.source for item in results]
                 return results
 
+    @app.post("/api/delete")
+    def delete(
+        request: Request, body: deletion.DeleteRequest
+    ) -> deletion.Review | list[TrashItem]:
+        with reserve(request, "delete"):
+            chosen: dict[str, deletion.Target] = {}
+            try:
+                if not body.selected:
+                    raise ValueError
+                for selection in body.selected:
+                    target, item = sources[selection.source]
+                    if (
+                        selection.source in chosen
+                        or selection.revision != item.revision
+                        or selection.original != item.original
+                    ):
+                        raise ValueError
+                    chosen[item.source] = target
+                review, moves = deletion.review(
+                    directory,
+                    list(chosen.values()),
+                    [entry for entry, _ in trash.values()],
+                )
+                risky = any(output.downstream for output in review.outputs)
+                if risky and body.confirmation is None:
+                    return review
+                if body.confirmation != (review.confirmation if risky else None):
+                    raise ValueError
+            except UnicodeError:
+                raise HTTPException(
+                    409,
+                    "Check project paths for invalid UTF-8. Undo any wanted items before restarting.",
+                ) from None
+            except OSError as error:
+                location = Path(error.filename or directory)
+                label = _label(
+                    location.relative_to(directory)
+                    if location.is_relative_to(directory)
+                    else Path(location.name)
+                )
+                raise HTTPException(
+                    409,
+                    f"Cannot inspect or remove {label!r}. Check that the file exists and is accessible. Undo any wanted items before restarting to rescan.",
+                ) from None
+            except (KeyError, ValueError):
+                raise HTTPException(
+                    409,
+                    "Selection or dependencies changed. Check for symlinks and hard links. Undo any wanted items before restarting.",
+                ) from None
+
+            try:
+                for source, move in zip(chosen, moves, strict=True):
+                    moved = replace(move, target=move.move(directory))
+                    with transfer:
+                        _, item = sources.pop(source)
+                        trash[move.folder.name] = moved, item
+            except (OSError, ValueError):
+                raise HTTPException(
+                    409,
+                    "Move interrupted. Reload to check Trash and inspect .steersman-trash before stopping the server.",
+                ) from None
+            return trash_items()
+
+    def trash_items() -> list[TrashItem]:
+        return [
+            TrashItem(
+                token=token,
+                source=item.source,
+                name=item.name,
+                missing=item.original is None,
+            )
+            for token, (_, item) in trash.items()
+        ]
+
+    @app.post("/api/undo/{token}")
+    def undo(request: Request, token: str) -> GalleryImage:
+        with reserve(request, "undo"):
+            if token not in trash:
+                raise HTTPException(
+                    404, "This entry is no longer in Trash. Check the gallery."
+                )
+            move, item = trash[token]
+            try:
+                target = move.move(directory, undo=True)
+            except (OSError, ValueError):
+                raise HTTPException(
+                    409,
+                    "Cannot undo. Check for conflicts or changed files. Recover from .steersman-trash before stopping the server.",
+                ) from None
+            if item.original and target.original:
+                files[item.original] = target.path, target.original
+            if item.preview and target.preview:
+                files[item.preview] = target.preview
+            with transfer:
+                sources[item.source] = target, item
+                del trash[token]
+            move.cleanup(directory)
+            return item
+
     @app.get("/api/project")
     def project() -> Project:
-        return Project(
-            name=_label(Path(directory.name or directory.anchor)),
-            images=[sources[source][1] for source in order.copy()],
-        )
+        with transfer:
+            return Project(
+                trash=trash_items(),
+                name=_label(Path(directory.name or directory.anchor)),
+                images=[
+                    pair[1] for source in order.copy() if (pair := sources.get(source))
+                ],
+            )
 
     @app.get("/api/images/{token}")
     def image(token: str) -> Response:
-        if token not in files:
+        if not (registered := files.get(f"/api/images/{token}")):
             raise HTTPException(404)
-        path, saved = files[token]
+        path, saved = registered
         try:
             with open(path, "rb", opener=_open) as stream:
                 current = os.fstat(stream.fileno())

@@ -28,6 +28,33 @@ to that image’s companion, even without an original or a ComfyUI connection.
 Avoid concurrent external edits or directory changes while saving. If another
 tab saved first, reload. Restart to rescan after external edits.
 
+### Delete and Undo
+
+Choose **Select**, toggle tiles with Space or a click, then click **Delete** or
+press the Delete key. Selections survive filter changes, including hidden
+items. In the viewer, Delete moves only the current image. Anyone with server
+access can move outputs to **Trash**, including favorites and missing originals.
+
+Only a risk to another output’s Replay prompts for confirmation. Warnings follow
+recorded source paths through this project, including selected outputs and
+those already in this server’s Trash. Undo restores one output at a time,
+so restore its sources too. Matching is case-sensitive. Other projects and differently
+capitalized references may be missed. Unselected dependents stay in place.
+
+**Undo in Trash before stopping the server.** Closing or reloading a tab keeps
+Trash. Graceful shutdown (including Ctrl+C) permanently removes this session’s
+trashed originals, recognized previews and companion history. Unlike garbage
+collection, this removes the records needed for Replay. Undo refuses to
+overwrite files. Resolve conflicts and retry before shutdown.
+
+Keep the project idle during moves. Trash requires hard links on the same
+filesystem. A failed move can leave files in either or both locations.
+After an interruption, inspect the reserved `.steersman-trash` directory
+before running GC. Each output’s folder mirrors its project paths. Recover
+files manually to their corresponding locations without overwriting existing
+files. Later servers ignore old folders and never empty them. After Undo,
+reopen the project before GC to refresh preview timestamps.
+
 ## Generator
 
 Generator lists workflows from `http://127.0.0.1:8188`. For a trusted
@@ -425,7 +452,7 @@ batch and leaves completed pairs with their original indices and batch size.
 
 Each original has a unique stem within its directory. For example, the
 authoritative record for `forest.2.png` is `forest.2.json`. Keep the JSON
-even when removing the original. The document itself is an editable ComfyUI
+when removing an original you want to Replay. The document is an editable ComfyUI
 workflow (0.4 or 1). Save the resolved graph, including any form in
 `extra.steersman`. The codec preserves extension data without interpreting it.
 
@@ -455,8 +482,8 @@ real directory as the root. Use a trusted tree where directories are not
 concurrently replaced during discovery.
 
 Keep the reserved `.steersman-previews` directory with the project. Discovery
-skips this directory when looking for companions and
-creates it on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
+skips preview and Trash directories at every depth. It
+creates the preview directory on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
 PNG previews up to 512 pixels per side, keyed by relative original path, batch
 ID and batch index. Rescanning refreshes previews when the original's size,
 modification time, change time, device or inode changes. If the original disappears or decoding

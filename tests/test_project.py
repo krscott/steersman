@@ -16,7 +16,7 @@ from steersman.__main__ import main
 from steersman.comfyui import connect
 from steersman.generation import Source
 from steersman.lib import create_app
-from steersman.project import discover
+from steersman.project import Entry, discover
 
 
 def _companion(suffix: str) -> str:
@@ -301,6 +301,171 @@ def test_gallery_metadata(
                 path.write_text("{}")
                 assert (await app.post(url, json=edit)).status_code == 409
                 assert path.read_text() == "{}"
+
+    asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "media",
+        "history",
+        "preview",
+        "symlink",
+        "directory",
+        "dependency",
+        "double-slash",
+        "permissions",
+        "hardlinks",
+        "preview-backup",
+        "registration",
+        "invalid-json",
+        "missing",
+    ],
+)
+def test_delete(
+    tmp_path: Path, original: Path, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    Image.new("RGB", (8, 8)).save(original)
+    missing = tmp_path / "a.png"
+    missing.write_bytes(original.read_bytes())
+    missing.with_suffix(".json").write_text(_companion(".png"))
+    preview = discover(tmp_path)[original].preview
+    assert preview
+    missing.unlink()
+    if change == "hardlinks":
+        missing.hardlink_to(original)
+    elif change == "preview-backup":
+        (tmp_path / "backup.png").hardlink_to(preview)
+    unrelated = tmp_path / "input.png"
+    unrelated.write_bytes(original.read_bytes())
+
+    def consumer(name: str, source: str) -> None:
+        graph = json.loads(_companion(".png"))
+        graph["extra"]["steersman_output"]["sources"] = dict(
+            photo=dict(path=source, sha256="0" * 64)
+        )
+        (tmp_path / name).write_text(json.dumps(graph))
+
+    consumer("child.json", "album/tree.2.png")
+    consumer("grandchild.json", "child.png")
+    consumer("other.json", "../album/tree.2.png")
+    consumer("thumb.json", str(preview.relative_to(tmp_path)))
+    if change == "registration":
+        snapshot = discover(tmp_path)
+        preview.write_bytes(b"unrelated")
+
+        def replaced(directory: Path) -> dict[Path, Entry]:
+            return snapshot
+
+        monkeypatch.setattr("steersman.lib.discover", replaced)
+    origin = "http://127.0.0.1"
+
+    async def check() -> None:
+        with connect(origin) as client:
+            transport = httpx.ASGITransport(app=create_app(tmp_path, client))
+            async with httpx.AsyncClient(transport=transport, base_url=origin) as app:
+                items = (await app.get("/api/project")).json()["images"]
+                selected = [
+                    {k: item[k] for k in ("source", "revision", "original")}
+                    for item in items[:2]
+                ]
+                url = "/api/delete"
+                body = dict(selected=selected)
+                assert (await app.post(url, json=body)).status_code == 403
+                app.headers.update({"Origin": origin, "X-Steersman": "delete"})
+                assert (
+                    await app.post(url, json=dict(selected=selected * 2))
+                ).status_code == 409
+                if change == "invalid-json":
+                    (tmp_path / "notes.json").write_text("{")
+                    failure = await app.post(url, json=body)
+                    assert failure.status_code == 409
+                    assert "notes.json" in failure.json()["detail"]
+                    return
+                response = await app.post(url, json=body)
+                if change == "registration":
+                    assert response.status_code == 409
+                    assert preview.read_bytes() == b"unrelated"
+                    return
+                if change == "preview-backup":
+                    assert response.status_code == 409
+                    detail = response.json()["detail"]
+                    assert preview.name in detail and "album/tree.2.png" in detail
+                    assert preview.exists() and original.exists()
+                    return
+                if change == "hardlinks":
+                    assert response.status_code == 409
+                    assert "a.png" in response.json()["detail"]
+                    assert (
+                        await app.post(url, json=dict(selected=selected[:1]))
+                    ).status_code == 409
+                    assert original.exists() and missing.exists()
+                    return
+                review = response.json()
+                first, second = review["outputs"]
+                assert first["name"] == "a.png" and len(first["files"]) == 2
+                assert second["downstream"] == [
+                    "child.png",
+                    "grandchild.png",
+                    "thumb.png",
+                ]
+                assert len(second["files"]) == 3
+                assert missing.with_suffix(".json").exists() and original.exists()
+                if change == "media":
+                    original.write_bytes(b"replacement")
+                elif change == "history":
+                    original.with_suffix(".json").write_text(_companion(".png"))
+                elif change == "preview":
+                    preview.write_bytes(b"replacement")
+                elif change == "symlink":
+                    original.unlink()
+                    original.symlink_to(unrelated)
+                elif change == "directory":
+                    moved = original.parent.rename(tmp_path / "moved")
+                    original.parent.symlink_to(moved)
+                elif change == "dependency":
+                    consumer("new.json", "a.png")
+                elif change == "double-slash":
+                    consumer("new.json", "/" + str(original))
+                    updated = (await app.post(url, json=body)).json()
+                    assert "new.png" in updated["outputs"][1]["downstream"]
+                elif change == "permissions":
+                    preview.parent.chmod(0o555)
+                    if os.access(preview.parent, os.W_OK):
+                        pytest.skip("Process can write to read-only directories")
+                elif change == "missing":
+                    missing.write_bytes(b"replacement")
+                try:
+                    response = await app.post(
+                        url, json=dict(**body, confirmation=review["confirmation"])
+                    )
+                finally:
+                    if change == "permissions":
+                        preview.parent.chmod(0o755)
+                assert unrelated.read_bytes().startswith(b"\x89PNG")
+                remaining = (await app.get("/api/project")).json()["images"]
+                if change != "none":
+                    assert response.status_code == 409
+                    assert remaining == items
+                    assert original.exists() and missing.with_suffix(".json").exists()
+                    return
+                assert response.status_code == 200
+                assert remaining == items[2:]
+                assert all(
+                    not (tmp_path / file).exists()
+                    for output in review["outputs"]
+                    for file in output["files"]
+                )
+                assert (await app.get(items[1]["original"])).status_code == 404
+                assert {path.name for path in discover(tmp_path)} == {
+                    "child.png",
+                    "grandchild.png",
+                    "other.png",
+                    "thumb.png",
+                }
 
     asyncio.run(check())
 
@@ -632,3 +797,155 @@ def test_gc_unknown_models(
     metadata.write_text(json.dumps(data))
     discover(tmp_path)
     assert "--apply" not in gc_cli("--budget-bytes", "0")
+
+
+@pytest.mark.parametrize(
+    "case",
+    ["undo", "purge", "changed", "symlink", "collision", "trash-link", "interrupted"],
+)
+def test_trash(
+    tmp_path: Path,
+    case: str,
+    gc_cli: Callable[..., str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    root = tmp_path
+    original = _tracked(root, "source", favorite=True)
+    child = _tracked(root, "child", source=original)
+    discover(root)
+    child.unlink()
+    before = {p: p.read_bytes() for p in root.rglob("*") if p.is_file()}
+    trash = root / ".steersman-trash"
+    other = root / "backup"
+    other.mkdir()
+    if case == "trash-link":
+        trash.symlink_to(other)
+    leftover = trash / "other-session" / "old.json"
+    leftover.parent.mkdir(parents=True)
+    leftover.write_text("{}")
+    origin = "http://127.0.0.1"
+
+    async def check() -> None:
+        with connect(origin) as client:
+            app = create_app(root, client)
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app),
+                base_url=origin,
+                headers={"origin": origin, "x-steersman": "delete"},
+            ) as api:
+                async with app.router.lifespan_context(app):
+                    items = (await api.get("/api/project")).json()["images"]
+                    missing, source = [
+                        dict(
+                            selected=[
+                                {
+                                    key: item[key]
+                                    for key in ("source", "revision", "original")
+                                }
+                            ]
+                        )
+                        for item in items
+                    ]
+                    if case == "undo":
+                        both = missing["selected"] + source["selected"]
+                        warning = await api.post(
+                            "/api/delete", json=dict(selected=both)
+                        )
+                        assert warning.json()["outputs"][1]["downstream"] == [
+                            "child.png"
+                        ]
+                        assert original.exists() and child.with_suffix(".json").exists()
+                    first = await api.post("/api/delete", json=missing)
+                    if case == "trash-link":
+                        assert first.status_code == 409
+                        assert set(other.iterdir()) == {other / "other-session"}
+                        return
+                    assert first.status_code == 200
+                    (removed,) = first.json()
+                    assert (
+                        removed["missing"] and removed["source"] == items[0]["source"]
+                    )
+                    if case == "collision":
+                        child.with_suffix(".json").write_text(_companion(".png"))
+                    review = (await api.post("/api/delete", json=source)).json()
+                    assert review["outputs"][0]["downstream"] == ["child.png"]
+                    assert original.exists()
+                    if case == "collision":
+                        child.with_suffix(".json").unlink()
+                    response = await api.post(
+                        "/api/delete",
+                        json=dict(**source, confirmation=review["confirmation"]),
+                    )
+                    assert response.status_code == 200
+                    snapshot = (await api.get("/api/project")).json()
+                    assert (
+                        not snapshot["images"] and snapshot["trash"] == response.json()
+                    )
+                    assert not discover(root)
+                    assert not discover(root, mode="gc")
+                    assert "source.png" not in gc_cli("--budget-bytes", "0")
+                    entry = snapshot["trash"][1]
+                    folder = trash / entry["token"]
+                    stored = folder / original.name
+                    assert stored.read_bytes() == before[original]
+                    if case == "purge":
+                        (folder / "private").write_text("untouched")
+                    elif case == "changed":
+                        stored.write_bytes(b"replacement")
+                    elif case == "symlink":
+                        moved = folder.rename(other / "moved")
+                        folder.symlink_to(moved)
+                    elif case == "interrupted":
+                        restarted = create_app(root, client)
+                        async with restarted.router.lifespan_context(restarted):
+                            assert stored.exists()
+                        assert stored.exists()
+                    else:
+                        api.headers["x-steersman"] = "undo"
+                        undo = "/api/undo/" + entry["token"]
+                        if case == "collision":
+                            original.write_bytes(b"replacement")
+                            assert (await api.post(undo)).status_code == 409
+                            assert (
+                                original.read_bytes() == b"replacement"
+                                and stored.exists()
+                            )
+                            original.unlink()
+                        assert (await api.post(undo)).status_code == 200
+                        stale = await api.post(undo)
+                        assert stale.status_code == 404
+                        assert "no longer in Trash" in stale.json()["detail"]
+                        assert (
+                            await api.post("/api/undo/" + removed["token"])
+                        ).status_code == 200
+                        assert (await api.get("/api/project")).json()["images"] == items
+                        assert (await api.get(items[1]["original"])).content == before[
+                            original
+                        ]
+                        assert all(p.read_bytes() == data for p, data in before.items())
+                if case == "changed":
+                    assert stored.read_bytes() == b"replacement"
+                    assert stored.with_suffix(".json").exists()
+                elif case == "symlink":
+                    assert stored.read_bytes() == before[original]
+                elif case == "purge":
+                    assert list(folder.iterdir()) == [folder / "private"]
+                else:
+                    assert not folder.exists()
+                assert leftover.read_text() == "{}"
+
+    asyncio.run(check())
+
+
+def test_nested_trash(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    folder = tmp_path / "album" / ".steersman-trash" / "old-session"
+    folder.mkdir(parents=True)
+    stored = _tracked(folder, "hidden")
+    visible = _tracked(tmp_path, "visible")
+    assert set(discover(tmp_path)) == {visible}
+    assert set(discover(tmp_path, mode="dependencies")) == {visible}
+    assert "hidden.png" not in gc_cli("--budget-bytes", "0")
+    with pytest.raises(ValueError, match="outside Trash"):
+        discover(folder)
+    assert stored.exists()
