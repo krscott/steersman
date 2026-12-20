@@ -526,6 +526,7 @@
   .heading p { flex: none; font-size: .85rem; margin: 0 }
   .heading h1 { font-size: 1.1rem; margin: 0 }
   .filters, form { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem }
+  .filters [role="status"] { align-self: center; flex-basis: 20ch; font-variant-numeric: tabular-nums }
   input, select { min-width: 0; box-sizing: border-box; font: inherit; color: inherit; background: #141619; border: 1px solid #48515c; border-radius: .5rem; padding: .6rem }
   input { flex: 1 1 9rem }
   select { flex: 1 1 7rem; max-width: 12rem }
