@@ -87,7 +87,7 @@ def review(root: Path, targets: list[Target]) -> Review:
     def label(path: Path) -> str:
         return str(path.relative_to(root)).encode().decode()
 
-    index = discover(root, review=True)
+    index = discover(root, read_only=True)
     consumers: dict[Path, set[Path]] = {}
     for path, entry in index.items():
         for source in entry.companion.extra.steersman_output.sources.values():

@@ -1,16 +1,20 @@
 import asyncio
+import hashlib
 import json
 import logging
 import os
 import subprocess
 import sys
+from collections.abc import Callable
 from pathlib import Path
 
 import httpx
 import pytest
 from PIL import Image
 
+from steersman.__main__ import main
 from steersman.comfyui import connect
+from steersman.generation import Source
 from steersman.lib import create_app
 from steersman.project import Entry, discover
 
@@ -352,8 +356,8 @@ def test_delete(
         snapshot = discover(tmp_path)
         preview.write_bytes(b"unrelated")
 
-        def replaced(directory: Path, *, review: bool = False) -> dict[Path, Entry]:
-            return discover(directory, review=True) if review else snapshot
+        def replaced(directory: Path, *, read_only: bool = False) -> dict[Path, Entry]:
+            return discover(directory, read_only=True) if read_only else snapshot
 
         monkeypatch.setattr("steersman.lib.discover", replaced)
     origin = "http://127.0.0.1"
@@ -457,3 +461,332 @@ def test_delete(
                 }
 
     asyncio.run(check())
+
+
+def _tracked(
+    root: Path, name: str, *, favorite: bool = False, source: Path | None = None
+) -> Path:
+    path = root / f"{name}.png"
+    Image.new("RGB", (12, 12), "red" if source else "green").save(path)
+    data = json.loads(_companion(".png"))
+    extra = data["extra"]
+    output = extra["steersman_output"]
+    output.update(batch_id=name, favorite=favorite)
+    extra["steersman_result"] = dict(
+        node="1", index=0, sha256=hashlib.sha256(path.read_bytes()).hexdigest()
+    )
+    if source:
+        image = Source.image(source.read_bytes())
+        output["sources"] = dict(photo=dict(path=source.name, sha256=image.sha256))
+        output["resolved_inputs"] = dict(photo=image.name)
+        output["prompt"]["2"] = dict(
+            class_type="LoadImage", inputs=dict(image=image.name)
+        )
+        output["prompt"]["1"]["inputs"] = dict(image=["2", 0])
+        data["nodes"].append(dict(data["nodes"][0], id=2, type="LoadImage"))
+        extra["steersman"] = dict(
+            version=1,
+            fields=[dict(key="photo", kind="media", node_id=2, input="image")],
+        )
+    path.with_suffix(".json").write_text(json.dumps(data))
+    return path
+
+
+@pytest.fixture
+def gc_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> Callable[..., str]:
+    def run(*args: str) -> str:
+        monkeypatch.setattr(sys, "argv", ["steersman", str(tmp_path), "--gc", *args])
+        main()
+        return capsys.readouterr().out
+
+    return run
+
+
+def test_gc_budget(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    oldest = _tracked(tmp_path, "oldest")
+    old = _tracked(tmp_path, "old")
+    recent = _tracked(tmp_path, "recent")
+    favorite = _tracked(tmp_path, "favorite", favorite=True)
+    unrelated = tmp_path / "other.png"
+    unrelated.write_bytes(oldest.read_bytes())
+    for i, path in enumerate([oldest, old, favorite]):
+        os.utime(path, (i, i))
+    args = ("--older-than-days", "1", "--budget-bytes", str(old.stat().st_size * 3))
+    assert "--apply" not in gc_cli(*args)
+    assert not (tmp_path / ".steersman-previews").exists()
+    discover(tmp_path)
+    before = {p: p.read_bytes() for p in tmp_path.rglob("*") if p.is_file()}
+    report = gc_cli(*args)
+    assert (
+        "too recent" in report and "within budget" in report and "(favorite)" in report
+    )
+    assert oldest.exists()
+    gc_cli(*args, "--apply", report.split("--apply ")[1].split()[0])
+    assert not oldest.exists() and recent.exists()
+    del before[oldest]
+    assert all(p.read_bytes() == data for p, data in before.items())
+    assert discover(tmp_path)[oldest].preview
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "favorite",
+        "image",
+        "preview",
+        "link",
+        "hardlink",
+        "directory",
+        "companion",
+        "dependency",
+    ],
+)
+def test_gc_stale(tmp_path: Path, gc_cli: Callable[..., str], change: str) -> None:
+    album = tmp_path / "album"
+    album.mkdir()
+    path = _tracked(album, "tree")
+    preview = discover(tmp_path)[path].preview
+    assert preview
+    args = ("--budget-bytes", "0")
+    token = gc_cli(*args).split("--apply ")[1].split()[0]
+    metadata = path.with_suffix(".json")
+    other = tmp_path / "other.png"
+    other.write_bytes(path.read_bytes())
+    if change == "favorite":
+        metadata.write_text(
+            metadata.read_text().replace('"favorite": false', '"favorite": true')
+        )
+    elif change == "image":
+        path.write_bytes(b"replacement")
+    elif change == "preview":
+        preview.write_bytes(b"broken")
+    elif change == "hardlink":
+        (album / "alias").hardlink_to(path)
+    elif change == "directory":
+        album.rename(tmp_path / "moved")
+        album.symlink_to(tmp_path / "moved")
+    elif change == "companion":
+        metadata.rename(album / "saved")
+        metadata.symlink_to(album / "saved")
+    elif change == "dependency":
+        _tracked(album, "consumer", source=path)
+    else:
+        path.unlink()
+        path.symlink_to(other)
+    with pytest.raises(SystemExit):
+        gc_cli(*args, "--apply", token)
+    assert path.exists() and other.exists()
+
+
+def test_gc_sources(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    source = _tracked(tmp_path, "source")
+    path = _tracked(tmp_path, "consumer", source=source)
+    discover(tmp_path)
+    args = ("--budget-bytes", "0")
+    report = gc_cli(*args)
+    assert "source media" in report and "Budget unreachable" in report
+    token = report.split("--apply ")[1].split()[0]
+    source.rename(tmp_path / "backup")
+    assert "--apply" not in gc_cli(*args)
+    (tmp_path / "backup").rename(source)
+    gc_cli(*args, "--apply", token)
+    assert source.exists() and not path.exists()
+
+
+def test_gc_model_identity(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    path = _tracked(tmp_path, "tree")
+    model = tmp_path / "checkpoints" / "test.safetensors"
+    model.parent.mkdir()
+    model.write_bytes(b"synthetic")
+    metadata = path.with_suffix(".json")
+    data = json.loads(metadata.read_bytes())
+    output = data["extra"]["steersman_output"]
+    output["prompt"]["2"] = dict(
+        class_type="CheckpointLoaderSimple", inputs=dict(ckpt_name=model.name)
+    )
+    output["prompt"]["1"]["inputs"] = dict(model=["2", 0])
+    output["models"] = [dict(name=model.name, sources=[])]
+    metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    args = ("--budget-bytes", "0", "--models-dir", str(tmp_path))
+    assert "--apply" not in gc_cli(*args)
+    output["model_pins"] = [
+        dict(
+            model=dict(folder="checkpoints", name=model.name),
+            sha256=hashlib.sha256(model.read_bytes()).hexdigest(),
+        )
+    ]
+    metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+    simple = output["prompt"]["2"]
+    output["prompt"]["2"] = dict(
+        class_type="CheckpointLoader",
+        inputs=dict(ckpt_name=model.name, config_name="absent.yaml"),
+    )
+    original = metadata.read_bytes()
+    metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli(*args)
+    output["prompt"]["2"] = simple
+    output["prompt"]["3"] = dict(
+        class_type="VAELoader", inputs=dict(vae_name=model.name)
+    )
+    output["prompt"]["1"]["inputs"]["vae"] = ["3", 0]
+    metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli(*args)
+    metadata.write_bytes(original)
+    token = gc_cli(*args).split("--apply ")[1].split()[0]
+    model.write_bytes(b"changed")
+    with pytest.raises(SystemExit):
+        gc_cli(*args, "--apply", token)
+    assert path.exists()
+
+
+@pytest.mark.parametrize("duplicate", [True, False])
+def test_gc_ambiguous_metadata(
+    tmp_path: Path, gc_cli: Callable[..., str], duplicate: bool
+) -> None:
+    source = _tracked(tmp_path, "source")
+    consumer = _tracked(tmp_path, "consumer", source=source)
+    discover(tmp_path)
+    metadata = consumer.with_suffix(".json")
+    bad = metadata.read_text().replace(
+        '"favorite": false',
+        '"favorite": true, "favorite": false' if duplicate else '"favorite": 1',
+    )
+    metadata.write_text(bad)
+    with pytest.raises(SystemExit):
+        gc_cli("--budget-bytes", "0")
+    assert source.exists() and consumer.exists()
+
+
+def test_gc_batch_positions(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    first = _tracked(tmp_path, "first")
+    second = _tracked(tmp_path, "second")
+    for i, path in enumerate([first, second]):
+        metadata = path.with_suffix(".json")
+        data = json.loads(metadata.read_bytes())
+        prompt = data["extra"]["steersman_output"]["prompt"]
+        prompt["2"] = dict(class_type="EmptyImage", inputs={})
+        prompt["1"]["inputs"]["images"] = ["2", 0]
+        data["extra"]["steersman_output"].update(
+            batch_size=2, batch_id="batch", batch_index=i
+        )
+        metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+    data = json.loads(second.with_suffix(".json").read_bytes())
+    data["extra"]["steersman_result"]["index"] = 1
+    second.with_suffix(".json").write_text(json.dumps(data))
+    assert "2 Originals" in gc_cli("--budget-bytes", "0")
+    link = data["extra"]["steersman_output"]["prompt"]["1"]["inputs"]["images"]
+    link[1] = False
+    second.with_suffix(".json").write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+    link[1] = 0
+    data["extra"]["steersman_output"]["model_pins"] = [
+        dict(model=dict(folder="checkpoints", name="a"), sha256="0" * 64)
+    ]
+    second.with_suffix(".json").write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+
+
+@pytest.mark.parametrize(
+    "problem",
+    [
+        "missing",
+        "cycle",
+        "latent",
+        "stale",
+        "truncated",
+        "moved",
+        "malformed",
+        "unicode",
+    ],
+)
+def test_gc_uncertain_recovery(
+    tmp_path: Path, gc_cli: Callable[..., str], problem: str
+) -> None:
+    path = _tracked(tmp_path, "original")
+    metadata = path.with_suffix(".json")
+    discover(tmp_path)
+    (tmp_path / "notes.json").write_text('{"note":"steersman_output"}')
+    if problem == "truncated":
+        (tmp_path / "lost.json").write_bytes(metadata.read_bytes()[:60])
+        with pytest.raises(SystemExit):
+            gc_cli("--budget-bytes", "0")
+        return
+    if problem == "moved":
+        consumer = _tracked(tmp_path, "consumer", source=path)
+        album = tmp_path / "album"
+        album.mkdir()
+        consumer.with_suffix(".json").rename(album / "consumer.json")
+    elif problem == "stale":
+        info = path.stat()
+        path.write_bytes(path.read_bytes())
+        os.utime(path, ns=(info.st_atime_ns, info.st_mtime_ns))
+    else:
+        data = json.loads(metadata.read_bytes())
+        node = data["extra"]["steersman_output"]["prompt"]["1"]
+        if problem == "unicode":
+            node["inputs"]["text"] = chr(0xD800)
+        elif problem == "malformed":
+            node["inputs"]["images"] = ["2"]
+        elif problem == "latent":
+            node.update(class_type="LoadLatent", inputs=dict(latent="file.latent"))
+        else:
+            node["inputs"]["images"] = ["1" if problem == "cycle" else "2", 0]
+        metadata.write_text(json.dumps(data))
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+
+
+def test_gc_loader_cannot_produce_result(
+    tmp_path: Path, gc_cli: Callable[..., str]
+) -> None:
+    source = _tracked(tmp_path, "source")
+    path = _tracked(tmp_path, "consumer", source=source)
+    metadata = path.with_suffix(".json")
+    data = json.loads(metadata.read_bytes())
+    data["extra"]["steersman_result"]["node"] = "2"
+    metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
+
+
+def test_gc_conflicting_upload(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
+    source = _tracked(tmp_path, "source")
+    path = _tracked(tmp_path, "consumer", source=source)
+    replacement = tmp_path / "new.png"
+    Image.new("RGB", (5, 5)).save(replacement)
+    metadata = path.with_suffix(".json")
+    data = json.loads(metadata.read_bytes())
+    data["extra"]["steersman_output"]["sources"]["photo"] = dict(
+        path=replacement.name, sha256=Source.image(replacement.read_bytes()).sha256
+    )
+    metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    report = gc_cli("--budget-bytes", "0")
+    assert (
+        "source media" in report
+        and "conflicting prompt" in report
+        and "--apply" not in report
+    )
+
+
+@pytest.mark.parametrize(
+    "kind,text",
+    [("DiffusersLoader", "directory"), ("CLIPTextEncode", "embedding:example")],
+)
+def test_gc_unknown_models(
+    tmp_path: Path, gc_cli: Callable[..., str], kind: str, text: str
+) -> None:
+    path = _tracked(tmp_path, "consumer")
+    metadata = path.with_suffix(".json")
+    data = json.loads(metadata.read_bytes())
+    data["extra"]["steersman_output"]["prompt"]["2"] = dict(
+        class_type=kind, inputs=dict(text=text)
+    )
+    metadata.write_text(json.dumps(data))
+    discover(tmp_path)
+    assert "--apply" not in gc_cli("--budget-bytes", "0")
