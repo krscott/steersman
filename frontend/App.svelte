@@ -482,7 +482,7 @@
         {@const status = tileStatus(item)}
         <button class="tile" aria-pressed={selection.has(item)} aria-disabled={deleting}
           onkeydown={event => {
-            if (event.key === 'i' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing && !deleting) {
+            if (event.key.toLowerCase() === 'i' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing && !deleting) {
               pick(item)
               expanded = true
               detailsToggle?.focus()
@@ -702,9 +702,9 @@
   .details { position: sticky; top: 0; align-self: start; background: #1d2025; padding: .5rem; border-left: 1px solid #32383f }
   .details.expanded { width: clamp(17rem, 24vw, 24rem); height: 100dvh; box-sizing: border-box; display: flex; flex-direction: column }
   .toggle { width: 100%; color: #93dbcc; font-weight: 600 }
-  #inspector { min-height: 0; padding-inline: .5rem; overflow: auto }
+  #inspector { min-height: 0 }
   #inspector:not([hidden]) { display: grid; grid-template-rows: minmax(0,1fr); flex: 1 }
-  section { overflow: auto }
+  section, #inspector > p { overflow: auto; padding: .5rem }
   @media (width < 68rem) {
     :global(html) { scroll-padding-bottom: 4rem }
     :global(html):has(.details.expanded) { scroll-padding-bottom: 45dvh }
