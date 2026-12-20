@@ -1357,6 +1357,157 @@ def test_source_images(
             assert (path.parent / output.sources["photo"].path).resolve() == source
 
 
+@pytest.mark.parametrize("pinned_step", [None, 0, 1, 2])
+def test_recursive_replay(
+    pinned_step: int | None,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    project = tmp_path / "project"
+    project.mkdir()
+    graph = media_workflow(catalog)
+    png = image_bytes("PNG")
+    external = tmp_path / "source.png"
+    external.write_bytes(png)
+    uploads: list[str] = []
+    submissions: list[str] = []
+    result = png
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        match request.url.path:
+            case "/userdata/workflows/example.json":
+                return httpx.Response(200, json=graph)
+            case "/object_info":
+                return httpx.Response(200, json=catalog)
+            case "/upload/image":
+                name = request.content.split(b'filename="')[1].split(b'"')[0].decode()
+                uploads.append(name)
+                return httpx.Response(
+                    200, json=dict(name=name, type="input", subfolder="")
+                )
+            case "/prompt":
+                submissions.append(uploads[-1])
+                assert (
+                    json.loads(request.content)["prompt"]["2"]["inputs"]["image"]
+                    == uploads[-1]
+                )
+                return httpx.Response(200, content=POST[2])
+            case "/history/mine":
+                return httpx.Response(200, content=history("output"))
+            case "/view":
+                return httpx.Response(200, content=result)
+            case _:
+                raise AssertionError(request.url)
+
+    async def check(client: ComfyUI) -> None:
+        nonlocal result
+        paths = [external]
+        for _ in range(3):
+            paths.extend(
+                generate(project, client, "example.json", sources={"photo": paths[-1]})
+            )
+        _, first, middle, target = paths
+        uploads.clear()
+        submissions.clear()
+        if pinned_step is not None:
+            pinned = paths[1 + pinned_step].with_suffix(".json")
+            saved = json.loads(pinned.read_bytes())
+            output = saved["extra"]["steersman_output"]
+            output["model_pins"] = [
+                dict(
+                    model=dict(folder="checkpoints", name="test.safetensors"),
+                    sha256="a" * 64,
+                )
+            ]
+            output["prompt"]["15"] = dict(
+                class_type="CheckpointLoaderSimple",
+                inputs=dict(ckpt_name="test.safetensors"),
+            )
+            output["prompt"]["17"] = dict(
+                class_type="Sink", inputs=dict(model=["15", 0])
+            )
+            pinned.write_text(json.dumps(saved))
+        for path in paths[1:]:
+            path.unlink()
+        companion = first.with_suffix(".json")
+        record = json.loads(companion.read_bytes())
+        source = record["extra"]["steersman_output"]["sources"]["photo"]
+        origin = "http://127.0.0.1"
+        monkeypatch.chdir(tmp_path)
+        (project / "nested").mkdir()
+        Path("alias").symlink_to(project / "nested", target_is_directory=True)
+        for dependency in (target, external):
+            source["path"] = str(dependency)
+            companion.write_text(json.dumps(record))
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(Path("alias/.."), client)),
+                base_url=origin,
+                headers={"Origin": origin, "X-Steersman": "replay"},
+            ) as app:
+                images = (await app.get("/api/project")).json()["images"]
+                url = next(
+                    i["replay"]
+                    for i in images
+                    if i["name"] == str(target.relative_to(project))
+                )
+                response = await app.post(url)
+                if dependency == target:
+                    assert response.status_code == 409 and "cycle" in response.text
+                    continue
+                assert response.status_code == 428
+                approved = response.json()["detail"]
+                assert [a["path"] for a in approved] == list(map(str, paths[:-1]))
+                if pinned_step is not None:
+                    assert not uploads and not submissions
+                    blocked = await app.post(url, json=approved)
+                    assert blocked.status_code == 409 and "--models-dir" in blocked.text
+                    assert len(uploads) == len(submissions) == pinned_step
+                    assert [p.exists() for p in paths[1:]] == [
+                        i < pinned_step for i in range(3)
+                    ]
+                    return
+                external.unlink()
+                assert (await app.post(url, json=approved)).status_code == 409
+                external.symlink_to(companion)
+                assert (await app.post(url, json=approved)).status_code == 409
+                external.unlink()
+                external.write_bytes(png + b"edit")
+                warning = await app.post(url, json=approved)
+                assert warning.status_code == 428 and not uploads
+                approved.extend(warning.json()["detail"])
+                external.write_bytes(png + b"other")
+                warning = await app.post(url, json=approved)
+                assert warning.status_code == 428 and not uploads
+                approved.extend(warning.json()["detail"])
+                result = png + b"regenerated"
+                warning = await app.post(url, json=approved)
+                assert warning.status_code == 428 and len(uploads) == 1
+                assert first.read_bytes() == result and not middle.exists()
+                approved.extend(warning.json()["detail"])
+                result = png
+                response = await app.post(url, json=approved)
+                assert response.status_code == 200, response.text
+                assert (
+                    len(uploads) == 3
+                    and middle.read_bytes() == target.read_bytes() == png
+                )
+                assert (
+                    uploads[1]
+                    == f"steersman-{hashlib.sha256(first.read_bytes()).hexdigest()}.png"
+                )
+                assert all(
+                    i["original"]
+                    for i in (await app.get("/api/project")).json()["images"]
+                )
+
+    with httpx.Client(
+        base_url="http://example.test", transport=httpx.MockTransport(handler)
+    ) as http:
+        asyncio.run(check(ComfyUI(http)))
+
+
 @pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="Linux model tree")
 def test_model_preflight(
     server: Server,

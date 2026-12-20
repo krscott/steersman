@@ -36,14 +36,14 @@
   let draft = $state('')
   let saving = $state(false)
   let replaying = $state<GalleryImage>()
-  let saveError = $state('')
+  let noticeText = $state('')
 
   const locked = $derived(saving || !!pending || !!replaying)
 
   async function save(item: GalleryImage, favorite: boolean, tags: string[]) {
     if (locked) return
     saving = true
-    saveError = ''
+    noticeText = ''
     try {
       const response = await fetch('/api/metadata/' + item.source, {
         method: 'POST', redirect: 'error',
@@ -53,7 +53,7 @@
       const result = await response.json()
       if (!response.ok) {
         const message = typeof result.detail === 'string' ? result.detail : 'Check your tags and try again.'
-        saveError = `Couldn’t save ${item.name}. ${message}`
+        noticeText = `Couldn’t save ${item.name}. ${message}`
         return
       }
       if (browsing[index] === item && tags.length !== item.tags.length) {
@@ -66,14 +66,13 @@
       }
       const focused = document.activeElement
       const position = visible.indexOf(item)
-      Object.assign(item, result)
-      if (result.original && failure?.item === item) failure = undefined
+      updateImage(item, result)
       await tick()
       if (focused?.matches('button.tile') && !focused.isConnected && document.activeElement === document.body) {
         focusResult(position)
       }
     } catch {
-      saveError = `Couldn’t confirm save for ${item.name}. Reload the gallery to check.`
+      noticeText = `Couldn’t confirm save for ${item.name}. Reload the gallery to check.`
     } finally {
       saving = false
     }
@@ -98,6 +97,7 @@
   const badges = {
     missing: { label: 'Original missing', path: 'M3 3l18 18M8 3h11a2 2 0 0 1 2 2v11M3 8v11a2 2 0 0 0 2 2h11M3 17l5-5 4 4' },
     replaying: { label: 'Replaying…', path: 'M3 10a9 9 0 1 1 1 7M3 4v6h6' },
+    review: { label: 'Review sources', path: 'M10 3a7 7 0 1 0 0 14a7 7 0 1 0 0-14M15 15l6 6' },
     failed: { label: 'Replay failed', path: 'M12 3 2 21h20ZM12 10v4m0 3v.1' },
     changed: { label: 'Restored file differs', path: 'M12 3a9 9 0 1 0 0 18a9 9 0 1 0 0-18ZM12 11v5m0-9v.1' }
   }
@@ -105,21 +105,54 @@
   function tileStatus(item: GalleryImage) {
     if (replaying === item) return badges.replaying
     if (failure?.item === item) return badges.failed
+    if (review?.item === item) return badges.review
     if (!item.original) return badges.missing
     return item.changed ? badges.changed : null
   }
 
-  async function replay(item: GalleryImage) {
+  type Approval = {consumer: string, field: string, path: string, expected: string, actual: string | null, restore: boolean}
+  let review = $state<{item: GalleryImage, accepted: Approval[], pending: Approval[]}>()
+
+  function updateImage(item: GalleryImage, result: GalleryImage) {
+    Object.assign(item, result)
+    if (result.original && failure?.item === item) failure = undefined
+    if (result.original && review?.item === item) review = undefined
+  }
+
+  function quoted(value: string) {
+    return JSON.stringify(value).replace(/[^ -~]/gu,
+      char => '\\u{' + char.codePointAt(0)!.toString(16) + '}')
+  }
+
+  async function replay(item: GalleryImage, accepted: Approval[] = []) {
     if (pending || replaying || !item.replay) return
     failure = undefined
+    review = undefined
     replaying = item
     try {
       const response = await fetch(item.replay, {
-        method: 'POST', redirect: 'error', headers: {'X-Steersman': 'replay'}
+        method: 'POST', redirect: 'error', headers: {'X-Steersman': 'replay', 'Content-Type': 'application/json'},
+        body: JSON.stringify(accepted)
       })
       const result = await response.json()
-      if (response.ok) Object.assign(item, result)
+      if (response.ok) updateImage(item, result)
+      else if (response.status === 428) review = {item, accepted, pending: result.detail}
       else failure = {item, message: result.detail}
+      if (accepted.some(input => input.restore)) {
+        // Upstream restores survive a later warning or failure.
+        try {
+          const response = await fetch('/api/project', {cache: 'no-store'})
+          if (!response.ok) throw new Error(response.statusText)
+          const snapshot = await response.json()
+          const current = new Map(images.map(image => [image.source, image]))
+          for (const updated of snapshot.images) {
+            const image = current.get(updated.source)
+            if (image) updateImage(image, updated)
+          }
+        } catch {
+          noticeText = 'Couldn’t refresh source images. Reload the gallery to check completed restores.'
+        }
+      }
     } catch {
       failure = {item, message: 'Connection lost. Check ComfyUI history and reload the gallery before replaying again.'}
     } finally {
@@ -180,15 +213,15 @@
         searchBox?.focus()
       }}>Clear</button>
     </div>
-    {#snippet saveNotice()}
-      {#if saveError}
+    {#snippet notice()}
+      {#if noticeText}
         <div class="notice" role="alert">
-          {saveError}
-          <button onclick={() => saveError = ''}>Dismiss</button>
+          {noticeText}
+          <button onclick={() => noticeText = ''}>Dismiss</button>
         </div>
       {/if}
     {/snippet}
-    {#if !browsing.length}{@render saveNotice()}{/if}
+    {#if !browsing.length}{@render notice()}{/if}
   {#if images.length || pending}
     {#if !visible.length && !pending}<p>No matching images. Clear filters to see all images.</p>{/if}
     <div class="grid" bind:this={grid}>
@@ -222,7 +255,7 @@
         <small aria-live="polite">{index + 1} / {browsing.length}</small>
         <button aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>Next →</button>
         <button onclick={() => viewer?.close()}>Close</button>
-        {@render saveNotice()}
+        {@render notice()}
       </nav>
       {#if browsing.length}{#key browsing[index]}
         {@const item = browsing[index]}
@@ -230,17 +263,37 @@
           <Picture {...item} full />
           <section>
             <h2>{item.name}</h2>
-            <button disabled={busy || !!replaying || saving} onclick={() => {
+            <button disabled={busy || locked} onclick={() => {
               viewer?.close()
               generator?.copyFrom(item)
             }}>Copy to Generator</button>
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
-              <p>Replay runs the saved prompt for the whole batch and restores only this image. Results may differ. Only replay trusted companions.</p>
+              <p>Replay runs whole batches to restore this image and missing source originals. Results may differ. Only replay trusted companions.</p>
               {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
-              <button class="replay" disabled={busy || !!replaying || saving} onclick={() => replay(item)}>
+              {#if review?.item === item}
+                {@const request = review}
+                {@const changed = request.pending.some(input => input.actual)}
+                <div class="review" role="alert">
+                  <strong>{changed ? 'Source bytes have changed' : 'Review source images'}</strong>
+                  <p>ComfyUI will receive entire files, including metadata. Only approve paths you trust.</p>
+                  {#each request.pending as input}
+                    <p>{input.restore ? 'Restore and upload' : 'Upload'} <code dir="ltr">{quoted(input.path)}</code> for <code dir="ltr">{quoted(input.field)}</code> in <code dir="ltr">{quoted(input.consumer)}</code></p>
+                    {#if input.actual}
+                      <span>Recorded SHA-256</span><br/><code>{input.expected}</code><br/>
+                      <span>Current SHA-256</span><br/><code>{input.actual}</code>
+                    {/if}
+                  {/each}
+                </div>
+                <button onclick={() => review = undefined}>Cancel</button>
+                <button class="replay" disabled={busy || locked} onclick={() => replay(item, [...request.accepted, ...request.pending])}>
+                  {changed ? 'Use changed source' : 'Approve and replay'}
+                </button>
+              {:else}
+              <button class="replay" disabled={busy || locked} onclick={() => replay(item)}>
                 {replaying === item ? 'Replaying…' : 'Replay to restore original'}
               </button>
+              {/if}
               {#if failure?.item === item}<p role="alert">{failure.message}</p>{/if}
             {:else if item.changed === null}
               <span role="status">Restored by batch position. File contents could not be verified.</span>
@@ -330,6 +383,7 @@
   bdi:last-child { flex: none; max-width: 100% }
   :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
+  .review { padding: .75rem; margin-block: .75rem; background: #33261d; border-radius: .5rem; font-size: .9rem }
   button.replay { background: #93dbcc; color: #101214; font-weight: 600 }
   button.replay:hover { background: #afeede }
   button:disabled { opacity: .65; cursor: wait }
