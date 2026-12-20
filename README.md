@@ -112,6 +112,38 @@ Replay rejects a changed position and reports differing bytes in the current
 session. Older companions rely on batch order alone. Changes to unpinned models
 or untracked ComfyUI inputs under the same names cannot be detected directly.
 
+## Garbage collection
+
+Stop the server and keep the trusted project and models idle during collection.
+Review a dry run with an explicit project directory and at least one limit.
+
+```sh
+steersman ./project --gc --older-than-days 30 --budget-bytes 5000000000 --models-dir ./models
+```
+
+Age uses the Original’s modification time in 24-hour days. A budget targets
+the combined size of tracked regular Originals, including protected files.
+GC selects the oldest eligible files first until the target is met or reports
+a shortfall. Omit the budget to select every eligible file of the specified age.
+Future timestamps are always excluded.
+
+Review the paths and exclusions. To permanently remove the selected Originals,
+repeat the command with the printed `--apply TOKEN`. A changed selection or
+file revision requires a new dry run. Removal proceeds file by file and can
+stop partway through. Keep backups. Replay can produce different results.
+
+GC leaves companions, previews, favorites and sources recorded in this project
+in place. It cannot detect references from other projects. GC requires
+consistent batch companions, a matching result, a current preview, intact project-local
+source images and verified model pins for recorded models. Supply the local
+model tree with `--models-dir` for those checks. Unsupported or disconnected
+model loaders can prevent collection. GC also skips unknown node types with
+“load” in their name and text containing `embedding:`. Other custom model and
+file references may go undetected. Invalid or symlinked JSON can hide source
+references, so GC stops if it encounters either. Open the project in the
+gallery first to refresh previews. GC runs offline and cannot verify custom
+node behavior, server availability or inputs absent from the record.
+
 ## ComfyUI client
 
 Use `steersman.comfyui.connect()` with a running ComfyUI server. It defaults to
@@ -427,7 +459,7 @@ skips this directory when looking for companions and
 creates it on demand for PNG, JPEG, WebP and GIF images. It stores first-frame
 PNG previews up to 512 pixels per side, keyed by relative original path, batch
 ID and batch index. Rescanning refreshes previews when the original's size,
-modification time or inode changes. If the original disappears or decoding
+modification time, change time, device or inode changes. If the original disappears or decoding
 fails, the last good preview remains available. Moving an output within the
 project changes its preview key. Only companions establish history.
 

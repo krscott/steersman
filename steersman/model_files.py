@@ -31,6 +31,21 @@ MODEL_LOADERS = {
 _FOLDERS = {spec[0] for spec in MODEL_LOADERS.values()}
 
 
+def model_field(key: str) -> bool:
+    return key.rstrip("0123456789") in {
+        "ckpt_name",
+        "unet_name",
+        "vae_name",
+        "clip_name",
+        "lora_name",
+        "control_net_name",
+        "model_name",
+        "style_model_name",
+        "gligen_name",
+        "hypernetwork_name",
+    }
+
+
 def _downloadable(model: ModelName) -> bool:
     path = Path(model.name)
     return (
