@@ -22,6 +22,7 @@ def target(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 
 @pytest.mark.parametrize("case", ["success", "wrong", "race", "redirect", "disconnect"])
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="Linux model tree")
 def test_download(
     tmp_path: Path, target: Path, monkeypatch: pytest.MonkeyPatch, case: str
 ) -> None:
@@ -74,6 +75,10 @@ def test_authorization(
     register(custom, sha256=DIGEST, source=SOURCE)
     with pytest.raises(ModelError, match="supported"):
         download(tmp_path, custom, DIGEST, SOURCE)
+    if not Path("/proc/self/fd").is_dir():
+        with pytest.raises(ModelError, match="Linux"):
+            download(tmp_path, MODEL, DIGEST, SOURCE)
+        return
     target.parent.rename(tmp_path / "other")
     target.parent.symlink_to(tmp_path / "other")
     with pytest.raises(OSError):

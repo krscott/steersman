@@ -9,11 +9,11 @@ from tempfile import NamedTemporaryFile
 
 import httpx
 
-from steersman.comfyui import ComfyUI
+from steersman.comfyui import ComfyUI, Document
 from steersman.companion import ModelPin, Output
 from steersman.registry import ModelName, identify, models
 
-_LOADERS = {
+MODEL_LOADERS = {
     "CheckpointLoader": ("checkpoints", "ckpt_name"),
     "CheckpointLoaderSimple": ("checkpoints", "ckpt_name"),
     "unCLIPCheckpointLoader": ("checkpoints", "ckpt_name"),
@@ -28,7 +28,7 @@ _LOADERS = {
     "StyleModelLoader": ("style_models", "style_model_name"),
     "GLIGENLoader": ("gligen", "gligen_name"),
 }
-_FOLDERS = {spec[0] for spec in _LOADERS.values()}
+_FOLDERS = {spec[0] for spec in MODEL_LOADERS.values()}
 
 
 class ModelError(ValueError):
@@ -40,6 +40,8 @@ def _file(root: Path, model: ModelName) -> Generator[Path]:
     # Pin each directory while traversing it, including during a long download.
     if "\\" in model.name:
         raise ModelError("Use a Linux model tree with forward-slash names.")
+    if not Path("/proc/self/fd").is_dir():
+        raise ModelError("--models-dir requires Linux with /proc mounted.")
     parts = model.name.split("/")
     with ExitStack() as stack:
         directory = root
@@ -50,32 +52,68 @@ def _file(root: Path, model: ModelName) -> Generator[Path]:
         yield directory / parts[-1]
 
 
-def _required(output: Output) -> list[ModelName]:
+def output_classes(catalog: Document) -> set[str]:
+    return {
+        name
+        for name, info in catalog.items()
+        if isinstance(info, dict) and info.get("output_node") is True
+    }
+
+
+def _required(output: Output, sinks: set[str]) -> list[ModelName]:
+    # ComfyUI executes only ancestors of output nodes. Disconnected loaders
+    # can refer to files that are no longer installed.
+    pending = [key for key, node in output.prompt.items() if node.class_type in sinks]
+    seen: set[str] = set()
     names: dict[ModelName, None] = {}
-    for node in output.prompt.values():
-        if spec := _LOADERS.get(node.class_type):
-            for key in spec[1:]:
-                value = node.inputs.get(key)
+    while pending:
+        key = pending.pop()
+        if key in seen or key not in output.prompt:
+            continue
+        seen.add(key)
+        node = output.prompt[key]
+        for value in node.inputs.values():
+            if (
+                isinstance(value, list)
+                and len(value) == 2
+                and isinstance(value[0], str)
+                and type(value[1]) is int
+            ):
+                pending.append(value[0])
+        if spec := MODEL_LOADERS.get(node.class_type):
+            for field in spec[1:]:
+                value = node.inputs.get(field)
                 if isinstance(value, str):
                     names[ModelName(folder=spec[0], name=value)] = None
     return list(names)
 
 
 def preflight(
-    client: ComfyUI, output: Output, root: Path | None, *, replay: bool
+    client: ComfyUI,
+    output: Output,
+    root: Path | None,
+    *,
+    replay: bool,
+    sinks: set[str] | None = None,
 ) -> None:
+    expected = {pin.model: pin.sha256 for pin in output.model_pins}
+    if not expected and not any(
+        node.class_type in MODEL_LOADERS for node in output.prompt.values()
+    ):
+        return
     try:
-        required = _required(output)
-        expected = {pin.model: pin.sha256 for pin in output.model_pins}
-        if expected and (
-            len(expected) != len(output.model_pins) or set(expected) != set(required)
-        ):
-            raise ModelError(
-                "Saved model identities disagree with the prompt. Check the companion."
-            )
         if expected and root is None:
             raise ModelError(
                 "Restart with --models-dir to verify saved model identities."
+            )
+        if sinks is None:
+            sinks = output_classes(client.object_info())
+        required = _required(output, sinks)
+        if expected and (
+            len(expected) != len(output.model_pins) or expected.keys() != set(required)
+        ):
+            raise ModelError(
+                "Saved model identities disagree with the prompt. Check the companion."
             )
         listings = {
             folder: set(client.model_names(folder))
@@ -93,15 +131,19 @@ def preflight(
         digest = expected.get(model)
         if model.name not in listings[model.folder]:
             hint = f" SHA-256 {digest}." if digest else ""
-            raise ModelError(
-                f"Missing ComfyUI model {label}.{hint} Restore it or use --download-model with a registered identity."
-            )
+            if model.name.endswith(".safetensors") and "\\" not in model.name:
+                hint += " Use --download-model with a registered identity or restore it manually."
+            else:
+                hint += " Restore it manually."
+            raise ModelError(f"Missing ComfyUI model {label}.{hint}")
         if root is not None and (not replay or digest):
             try:
                 with _file(root, model) as file:
                     if file.is_symlink():
                         raise ValueError("Symlink")
                     actual = identify(model, file).sha256
+            except ModelError:
+                raise
             except (OSError, ValueError) as error:
                 raise ModelError(
                     f"Cannot verify {label}. Check --models-dir, regular files and registry access."

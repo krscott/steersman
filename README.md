@@ -102,8 +102,8 @@ Results can differ even with the same seed. Replay checks the batch size
 and image format. New companions also store the output node, zero-based
 position within that node and original file SHA-256 in `extra.steersman_result`.
 Replay rejects a changed position and reports differing bytes in the current
-session. Older companions rely on batch order alone. Changes to models or
-input files under the same names cannot be detected directly.
+session. Older companions rely on batch order alone. Changes to unpinned models
+or input files under the same names cannot be detected directly.
 
 ## ComfyUI client
 
@@ -178,7 +178,7 @@ The registry performs no startup scans or hashing.
 
 ### Checking and restoring models
 
-Before generation or Replay, Steersman checks literal filenames against
+Before generation or Replay, Steersman checks literal filenames upstream of output nodes against
 ComfyUI's `/models/{folder}` for standard checkpoint, LoRA, ControlNet, UNET,
 CLIP (including Dual and Vision), style and GLIGEN loaders. Other nodes,
 linked inputs and VAEs (which can represent several files or built-in options)
@@ -207,7 +207,7 @@ steersman --models-dir /mnt/comfy/models --download-model loras example.safetens
 
 This standalone command accepts only `.safetensors` in supported categories.
 Create the destination directories first. They must support hard links and
-contain no symlinks along the selected path. Run as the user who reads the
+contain no symlinks below the trusted root on the selected path. Run as the user who reads the
 models. The command stages a private file, checks SHA-256 and publishes
 without replacing an existing name. Only public HTTPS downloads and redirects
 on supported Hugging Face and Civitai domains work. For other hosts, gated
@@ -391,6 +391,7 @@ workflow (0.4 or 1). Save the resolved graph, including any form in
 
 `extra.steersman_output` version 1 stores the original suffix, resolved inputs,
 seed, API prompt for the whole generation, model names and known sources,
+optional `model_pins` (folder, filename and SHA-256),
 available component versions, tags and favorite status. The required `seed`
 summarizes literal `seed` and `noise_seed` inputs. It is a nonnegative integer
 (including zero) when all agree, or `null` for absent, unknown, linked or

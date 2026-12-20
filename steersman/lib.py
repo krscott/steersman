@@ -559,9 +559,11 @@ def create_app(
         finally:
             busy.release()
 
-    def check_models(output: Output, *, replay: bool) -> None:
+    def check_models(
+        output: Output, *, replay: bool, sinks: set[str] | None = None
+    ) -> None:
         try:
-            preflight(client, output, models_dir, replay=replay)
+            preflight(client, output, models_dir, replay=replay, sinks=sinks)
         except ModelError as error:
             raise HTTPException(409, f"{error} Nothing submitted.") from None
 
@@ -729,8 +731,8 @@ def create_app(
                 raise HTTPException(
                     422, "Choose a local image for each media field. Nothing submitted."
                 )
+            check_models(output, replay=False, sinks=resolved.sinks)
             try:
-                check_models(output, replay=False)
                 upload(client, resolved.workflow, output, selected)
             except (ValueError, httpx.HTTPError):
                 raise HTTPException(

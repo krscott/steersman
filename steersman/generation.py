@@ -212,7 +212,7 @@ def generate(
         except ValueError:  # Different drives
             relative = str(path)
         recorded[key] = relative
-    preflight(client, output, models_dir, replay=False)
+    preflight(client, output, models_dir, replay=False, sinks=resolved.sinks)
     upload(client, resolved.workflow, output, selected, paths=recorded)
     return save_batch(
         project, client.submit(resolved.prompt), resolved.workflow, output, polls=polls
