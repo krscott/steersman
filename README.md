@@ -28,6 +28,19 @@ to that image’s companion, even without an original or a ComfyUI connection.
 Avoid concurrent external edits or directory changes while saving. If another
 tab saved first, reload. Restart to rescan after external edits.
 
+Choose **Select**, toggle tiles with Space or a click, then choose **Review
+deletion**. Selections survive filter changes. Check the full list, including
+hidden selections, before choosing **Delete permanently**. Anyone with server
+access can remove selected originals, cached previews and companion files,
+including favorites and history for missing originals. Unlike garbage collection,
+this removes the information needed for Replay. Dependent outputs stay in place.
+Warnings follow recorded source paths through valid companions in this project
+only. Other projects may also use these files.
+
+Avoid concurrent filesystem changes during deletion. The server rechecks the
+selection and dependencies before deleting files. A filesystem failure during
+deletion can leave partial results. Restart to rescan before trying again.
+
 ## Generator
 
 Generator lists workflows from `http://127.0.0.1:8188`. For a trusted

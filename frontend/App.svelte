@@ -38,7 +38,62 @@
   let replaying = $state<GalleryImage>()
   let noticeText = $state('')
 
-  const locked = $derived(saving || !!pending || !!replaying)
+  type Deletion = {
+    outputs: {name: string, files: string[], downstream: string[]}[]
+    confirmation: string
+  }
+  let selecting = $state(false)
+  let selected = $state<GalleryImage[]>([])
+  let deletion = $state<Deletion>()
+  let deleting = $state(false)
+  let confirmation = $state<HTMLDialogElement>()
+  const hidden = $derived(selected.filter(item => !visible.includes(item)).length)
+
+  function toggle(item: GalleryImage) {
+    selected = selected.includes(item) ? selected.filter(other => other !== item) : [...selected, item]
+  }
+
+  async function remove(approval?: Deletion) {
+    if (locked || busy || !selected.length) return
+    deleting = true
+    noticeText = ''
+    try {
+      const response = await fetch('/api/delete', {
+        method: 'POST', redirect: 'error',
+        headers: {'X-Steersman': 'delete', 'Content-Type': 'application/json'},
+        body: JSON.stringify({
+          selected: selected.map(({source, revision, original}) => ({source, revision, original})),
+          confirmation: approval?.confirmation
+        })
+      })
+      const result = await response.json()
+      if (!response.ok) {
+        confirmation?.close()
+        noticeText = typeof result.detail === 'string' ? result.detail : 'Check the selection and try again.'
+      } else if (!approval) {
+        deletion = result
+        await tick()
+        confirmation?.showModal()
+      } else {
+        confirmation?.close()
+        const position = visible.findIndex(item => selected.includes(item))
+        images = images.filter(item => !selected.includes(item))
+        if (review && selected.includes(review.item)) review = undefined
+        if (failure && selected.includes(failure.item)) failure = undefined
+        selecting = false
+        selected = []
+        await tick()
+        focusResult(Math.max(0, position))
+      }
+    } catch {
+      confirmation?.close()
+      noticeText = 'Couldn’t confirm deletion status. Reload the gallery to check.'
+    } finally {
+      deleting = false
+    }
+  }
+
+  const locked = $derived(deleting || saving || !!pending || !!replaying)
 
   async function save(item: GalleryImage, favorite: boolean, tags: string[]) {
     if (locked) return
@@ -192,7 +247,7 @@
 {:then name}
 <div class="studio">
   <aside>
-    <Generator bind:this={generator} bind:busy replaying={!!replaying || saving} onPending={count => pending = count} onSaved={prepend} />
+    <Generator bind:this={generator} bind:busy replaying={!!replaying || saving || deleting} onPending={count => pending = count} onSaved={prepend} />
   </aside>
   <div class="gallery">
     <div class="heading">
@@ -212,7 +267,36 @@
         favorites = false
         searchBox?.focus()
       }}>Clear</button>
+      <button disabled={deleting || !images.length} aria-pressed={selecting} onclick={() => {
+        selecting = !selecting
+        selected = []
+      }}>{selecting ? 'Cancel selection' : 'Select'}</button>
+      {#if selecting}
+        <button class="danger" disabled={locked || busy || !selected.length} onclick={() => remove()}>
+          Review deletion ({selected.length}){hidden ? ` · ${hidden} hidden` : ''}
+        </button>
+      {/if}
     </div>
+    <dialog class="delete" bind:this={confirmation} aria-labelledby="delete-title"
+      oncancel={event => { if (deleting) event.preventDefault() }} onclose={() => deletion = undefined}>
+      {#if deletion}
+        {@const approval = deletion}
+        <h2 id="delete-title">Permanently delete {approval.outputs.length} {approval.outputs.length === 1 ? 'output' : 'outputs'}?</h2>
+        <p>Only the listed files will be deleted, including generation history. You can’t undo this.</p>
+        {#each approval.outputs as output}
+          <h3>{quoted(output.name)}{output.files.includes(output.name) ? '' : ' · Original missing'}</h3>
+          <ul>{#each output.files as file}<li><code>{quoted(file)}</code></li>{/each}</ul>
+          {#if output.downstream.length}
+            <strong>These dependent outputs will stay, but Replay may fail</strong>
+            <ul>{#each output.downstream as name}<li>{quoted(name)}</li>{/each}</ul>
+          {/if}
+        {/each}
+        <nav>
+          <button disabled={deleting} onclick={() => confirmation?.close()}>Cancel</button>
+          <button class="danger" disabled={deleting} onclick={() => remove(approval)}>Delete permanently</button>
+        </nav>
+      {/if}
+    </dialog>
     {#snippet notice()}
       {#if noticeText}
         <div class="notice" role="alert">
@@ -234,7 +318,9 @@
       {#each visible as item, i (item)}
         {@const split = item.name.lastIndexOf('/') + 1}
         {@const status = tileStatus(item)}
-        <button class="tile" onclick={() => show(i)}>
+        <button class="tile" aria-pressed={selecting ? selected.includes(item) : undefined}
+          disabled={deleting} onclick={() => selecting ? toggle(item) : show(i)}>
+          {#if selecting}<span>{selected.includes(item) ? '✓ Selected' : 'Select'}</span>{/if}
           <Picture {...item} />
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
           {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
@@ -396,6 +482,10 @@
   .tooltip { top: 0; right: 0; width: max-content; max-width: 6.25rem; font-size: .75rem; opacity: 0; pointer-events: none }
   .badge:hover .tooltip, .tile:focus-visible .tooltip { opacity: 1; pointer-events: auto }
   dialog { color: inherit; background: #191c20; border: none; padding: 0; width: 96vw; max-width: 96vw; max-height: 96dvh; border-radius: .75rem }
+  dialog.delete { width: min(34rem, 92vw); box-sizing: border-box; padding: 1rem; overflow-wrap: anywhere }
+  .delete nav { top: auto; bottom: 0; padding-inline: 0 }
+  .delete strong, button.danger { color: #ffa794 }
+  .delete code { white-space: pre-wrap }
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
   dialog nav > button:last-of-type { margin-left: auto }

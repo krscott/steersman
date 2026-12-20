@@ -7,6 +7,7 @@ import secrets
 import stat
 from collections.abc import Generator
 from contextlib import ExitStack, contextmanager
+from dataclasses import replace
 from decimal import Decimal
 from functools import partial
 from pathlib import Path
@@ -20,6 +21,7 @@ from fastapi.staticfiles import StaticFiles
 from PIL import Image
 from pydantic import BaseModel, ConfigDict, JsonValue
 
+from steersman import deletion
 from steersman.comfyui import (
     ComfyUI,
     Document,
@@ -404,7 +406,7 @@ def create_app(
     app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
-    sources: dict[str, tuple[Path, GalleryImage]] = {}
+    sources: dict[str, tuple[deletion.Target, GalleryImage]] = {}
 
     def register(path: Path | None) -> str | None:
         if path is None:
@@ -416,8 +418,9 @@ def create_app(
         if not stat.S_ISREG(info.st_mode):
             return None
         token = secrets.token_hex(16)
-        files[token] = path, info
-        return f"/api/images/{token}"
+        url = f"/api/images/{token}"
+        files[url] = path, info
+        return url
 
     def gallery_image(path: Path, entry: Entry) -> GalleryImage:
         output = entry.companion.extra.steersman_output
@@ -438,7 +441,14 @@ def create_app(
             favorite=output.favorite,
             verified_position=entry.companion.extra.steersman_result is not None,
         )
-        sources[source] = path, item
+        target = deletion.Target(
+            path,
+            item.revision,
+            entry.metadata,
+            files[item.original][1] if item.original else None,
+            files[item.preview] if item.preview else None,
+        )
+        sources[source] = target, item
         if not entry.present:
             item.replay = f"/api/replay/{source}"
         return item
@@ -502,8 +512,9 @@ def create_app(
         path: str, job: Job | None = None
     ) -> tuple[WorkflowForm, Export, Output]:
         # Gallery tokens cannot collide with saved workflow paths ending in .json.
-        if path in sources:
-            original, item = sources[path]
+        if pair := sources.get(path):
+            target, item = pair
+            original = target.path
             data = _read_companion(directory, original, bytes.fromhex(item.revision))
             graph: Document = json.loads(data)
             extra = graph["extra"]
@@ -625,14 +636,18 @@ def create_app(
         with reserve(request, "metadata"):
             if source not in sources:
                 raise HTTPException(409, "Image unavailable. Reload the gallery.")
-            path, item = sources[source]
+            target, item = sources[source]
+            path = target.path
             if item.revision != edit.revision:
                 raise HTTPException(409, "Metadata changed. Reload the gallery.")
             revision = _update_metadata(directory, path, edit)
             updated = item.model_copy(
                 update=dict(tags=edit.tags, favorite=edit.favorite, revision=revision)
             )
-            sources[source] = path, updated
+            target = replace(
+                target, revision=revision, metadata=companion_path(path).lstat()
+            )
+            sources[source] = target, updated
             return updated
 
     def restore(path: Path, item: GalleryImage, record: Companion) -> GalleryImage:
@@ -664,6 +679,9 @@ def create_app(
                     409,
                     "Restored file unavailable. Check the project and restart to rescan.",
                 )
+            target = replace(
+                sources[item.source][0], original=files[restored.original][1]
+            )
             restored.preview = None
             restored.changed = (
                 identity.sha256 != hashlib.sha256(data).hexdigest()
@@ -671,7 +689,7 @@ def create_app(
                 else None
             )
             restored.replay = None
-            sources[item.source] = path, restored
+            sources[item.source] = target, restored
             return restored
 
     @app.post("/api/replay/{token}")
@@ -681,8 +699,8 @@ def create_app(
         with reserve(request, "replay"):
             if token not in sources or not sources[token][1].replay:
                 raise HTTPException(409, "Replay unavailable. Reload the gallery.")
-            target = sources[token][0]
-            gallery = {path: item for path, item in sources.values()}
+            target = sources[token][0].path
+            gallery = {tracked.path: item for tracked, item in sources.values()}
 
             def load(path: Path) -> Companion:
                 return parse_companion(
@@ -821,18 +839,72 @@ def create_app(
                 order[:0] = [item.source for item in results]
                 return results
 
+    @app.post("/api/delete")
+    def delete(
+        request: Request, body: deletion.DeleteRequest
+    ) -> deletion.Review | None:
+        with reserve(request, "delete"):
+            chosen: dict[str, deletion.Target] = {}
+            try:
+                if not body.selected:
+                    raise ValueError
+                for selection in body.selected:
+                    target, item = sources[selection.source]
+                    if (
+                        selection.source in chosen
+                        or selection.revision != item.revision
+                        or selection.original != item.original
+                    ):
+                        raise ValueError
+                    chosen[item.source] = target
+                review = deletion.review(directory, list(chosen.values()))
+                if body.confirmation is None:
+                    return review
+                if body.confirmation != review.confirmation:
+                    raise ValueError
+            except (KeyError, OSError, ValueError):
+                raise HTTPException(
+                    409,
+                    "Selection or dependencies changed or unavailable. Restart to rescan and review again.",
+                ) from None
+
+            try:
+                for source, target in chosen.items():
+                    for path, expected in target.files().items():
+                        deletion.check(path, expected, remove=True)
+                    del sources[source]
+                    order.remove(source)
+            except (OSError, ValueError):
+                raise HTTPException(
+                    409,
+                    "Deletion interrupted. Some files may be gone. Check permissions and restart to rescan.",
+                ) from None
+            finally:
+                removed = {
+                    path
+                    for source, target in chosen.items()
+                    if source not in sources
+                    for path in target.files()
+                }
+                for token, (path, _) in files.copy().items():
+                    if path in removed:
+                        del files[token]
+            return None
+
     @app.get("/api/project")
     def project() -> Project:
         return Project(
             name=_label(Path(directory.name or directory.anchor)),
-            images=[sources[source][1] for source in order.copy()],
+            images=[
+                pair[1] for source in order.copy() if (pair := sources.get(source))
+            ],
         )
 
     @app.get("/api/images/{token}")
     def image(token: str) -> Response:
-        if token not in files:
+        if not (registered := files.get(f"/api/images/{token}")):
             raise HTTPException(404)
-        path, saved = files[token]
+        path, saved = registered
         try:
             with open(path, "rb", opener=_open) as stream:
                 current = os.fstat(stream.fileno())

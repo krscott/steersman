@@ -299,3 +299,107 @@ def test_gallery_metadata(
                 assert path.read_text() == "{}"
 
     asyncio.run(check())
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        "none",
+        "media",
+        "history",
+        "preview",
+        "symlink",
+        "directory",
+        "dependency",
+        "missing",
+    ],
+)
+def test_delete(
+    tmp_path: Path, original: Path, change: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    Image.new("RGB", (8, 8)).save(original)
+    missing = tmp_path / "a.png"
+    missing.write_bytes(original.read_bytes())
+    missing.with_suffix(".json").write_text(_companion(".png"))
+    preview = discover(tmp_path)[original].preview
+    assert preview
+    missing.unlink()
+    unrelated = tmp_path / "input.png"
+    unrelated.write_bytes(original.read_bytes())
+
+    def consumer(name: str, source: str) -> None:
+        graph = json.loads(_companion(".png"))
+        graph["extra"]["steersman_output"]["sources"] = dict(
+            photo=dict(path=source, sha256="0" * 64)
+        )
+        (tmp_path / name).write_text(json.dumps(graph))
+
+    consumer("child.json", "album/tree.2.png")
+    consumer("grandchild.json", "child.png")
+    consumer("other.json", "../album/tree.2.png")
+    origin = "http://127.0.0.1"
+
+    async def check() -> None:
+        with connect(origin) as client:
+            transport = httpx.ASGITransport(app=create_app(tmp_path, client))
+            async with httpx.AsyncClient(transport=transport, base_url=origin) as app:
+                items = (await app.get("/api/project")).json()["images"]
+                selected = [
+                    {k: item[k] for k in ("source", "revision", "original")}
+                    for item in items[:2]
+                ]
+                url = "/api/delete"
+                body = dict(selected=selected)
+                assert (await app.post(url, json=body)).status_code == 403
+                app.headers.update({"Origin": origin, "X-Steersman": "delete"})
+                assert (
+                    await app.post(url, json=dict(selected=selected * 2))
+                ).status_code == 409
+                review = (await app.post(url, json=body)).json()
+                first, second = review["outputs"]
+                assert first["name"] == "a.png" and len(first["files"]) == 2
+                assert second["downstream"] == ["child.png", "grandchild.png"]
+                assert len(second["files"]) == 3
+                assert missing.with_suffix(".json").exists() and original.exists()
+                if change == "media":
+                    original.write_bytes(b"replacement")
+                elif change == "history":
+                    original.with_suffix(".json").write_text(_companion(".png"))
+                elif change == "preview":
+                    preview.write_bytes(b"replacement")
+                elif change == "symlink":
+                    original.unlink()
+                    original.symlink_to(unrelated)
+                elif change == "directory":
+                    moved = original.parent.rename(tmp_path / "moved")
+                    original.parent.symlink_to(moved)
+                elif change == "dependency":
+                    consumer("new.json", "a.png")
+                elif change == "missing":
+                    missing.write_bytes(b"replacement")
+                response = await app.post(
+                    url, json=dict(**body, confirmation=review["confirmation"])
+                )
+                assert unrelated.read_bytes().startswith(b"\x89PNG")
+                remaining = (await app.get("/api/project")).json()["images"]
+                if change != "none":
+                    assert response.status_code == 409
+                    assert remaining == items
+                    assert original.exists() and missing.with_suffix(".json").exists()
+                    return
+                assert response.status_code == 200
+                assert remaining == items[2:]
+                assert all(
+                    not (tmp_path / file).exists()
+                    for output in review["outputs"]
+                    for file in output["files"]
+                )
+                assert (await app.get(items[1]["original"])).status_code == 404
+                assert {path.name for path in discover(tmp_path)} == {
+                    "child.png",
+                    "grandchild.png",
+                    "other.png",
+                }
+
+    asyncio.run(check())

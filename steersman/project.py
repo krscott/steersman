@@ -23,6 +23,7 @@ IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 @dataclass(frozen=True)
 class Entry:
     companion: Companion
+    metadata: stat_result
     companion_digest: bytes
     present: bool
     preview: Path | None
@@ -109,15 +110,21 @@ def _preview(
         return existing
 
 
-def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
+def discover(
+    root: Path, *, batch: Path | None = None, review: bool = False
+) -> dict[Path, Entry]:
     """Index by expected original path, even when the original is missing."""
     start = batch or root
     if not stat.S_ISDIR(start.lstat().st_mode):
         raise NotADirectoryError(start)
     index: dict[Path, Entry] = {}
-    for directory, dirs, files in start.walk(
-        on_error=lambda error: _LOG.warning("%s", error)
-    ):
+
+    def report(error: OSError) -> None:
+        if review:
+            raise error
+        _LOG.warning("%s", error)
+
+    for directory, dirs, files in start.walk(on_error=report):
         if directory == root and _CACHE in dirs:
             dirs.remove(_CACHE)
         for name in files:
@@ -129,7 +136,10 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
                     continue
                 data = path.read_bytes()
                 record = parse_companion(data)
-            except (OSError, ValueError, RecursionError, OverflowError) as error:
+            except OSError as error:
+                report(error)
+                continue
+            except (ValueError, RecursionError, OverflowError) as error:
                 _LOG.debug("Skipping %s: %s", path, type(error).__name__)
                 continue
             output = record.extra.steersman_output
@@ -143,8 +153,9 @@ def discover(root: Path, *, batch: Path | None = None) -> dict[Path, Entry]:
                 source = None
             index[original] = Entry(
                 record,
+                metadata,
                 hashlib.sha256(data).digest(),
                 source is not None,
-                _preview(root, original, output, source),
+                None if review else _preview(root, original, output, source),
             )
     return index
