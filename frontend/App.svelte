@@ -357,7 +357,7 @@
           <ul>{#each output.files as file}<li><code>{quoted(file)}</code></li>{/each}</ul>
           {#if output.downstream.length}
             <strong>Replay may fail for these dependent outputs</strong>
-            <ul>{#each output.downstream as name}<li><code>{quoted(name)}</code>{approval.items.some(item => item.name === name) ? ' · Selected' : trash.some(item => item.name === name) ? ' · In Trash' : ''}</li>{/each}</ul>
+            <ul>{#each output.downstream as name}<li><code>{quoted(name)}</code>{approval.items.some(item => item.name === name) ? ' · Selected' : ''}</li>{/each}</ul>
           {/if}
         {/each}
         <nav>
