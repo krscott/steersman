@@ -72,9 +72,25 @@
   const tags = $derived([...new Set(images.flatMap(item => item.tags))].sort())
   const query = $derived(search.trim().toLowerCase())
   const inputQuery = $derived(JSON.stringify(query).slice(1, -1))
+  let batchId = $state<string>()
+  let backButton = $state<HTMLButtonElement>()
+
+  function batchLabel(item: GalleryImage) {
+    return `${item.batch_id} · ${item.batch_position} of ${item.batch_size}`
+  }
+
+  async function showBatch(id?: string) {
+    batchId = id
+    if (hidden) clearSelection()
+    await tick()
+    if (id === undefined) searchBox?.focus()
+    else backButton?.focus()
+  }
+
   const visible = $derived(images.filter(item =>
+    batchId !== undefined ? item.batch_id === batchId :
     (!favorites || item.favorite) && (!tag || item.tags.includes(tag)) &&
-    (!query || [item.name, item.batch, item.seed, ...item.models, ...item.tags]
+    (!query || [item.name, batchLabel(item), item.seed, ...item.models, ...item.tags]
       .some(value => value?.toLowerCase().includes(query)) || item.inputs.toLowerCase().includes(inputQuery))))
 
   let expanded = $state(matchMedia('(min-width: 68rem)').matches)
@@ -446,18 +462,23 @@
       <p aria-live="polite">{visible.length} of {images.length} {images.length === 1 ? 'image' : 'images'}</p>
     </div>
     <div class="filters">
-      <input type="search" aria-label="Search gallery" placeholder="Search gallery" bind:this={searchBox} bind:value={search} />
-      <select aria-label="Filter by tag" bind:value={tag}>
-        <option value="">All tags</option>
-        {#if tag && !tags.includes(tag)}<option value={tag}>{tag}</option>{/if}
-        {#each tags as label}<option value={label}>{label}</option>{/each}
-      </select>
-      <button aria-pressed={favorites} onclick={() => favorites = !favorites}>★ Favorites</button>
-      <button disabled={!search && !tag && !favorites} onclick={() => {
-        search = tag = ''
-        favorites = false
-        searchBox?.focus()
-      }}>Clear</button>
+      {#if batchId !== undefined}
+        <button disabled={saving || deleting} bind:this={backButton} onclick={() => showBatch()}>← Back to gallery</button>
+        <span>Showing one batch</span>
+      {:else}
+        <input type="search" aria-label="Search gallery" placeholder="Search gallery" bind:this={searchBox} bind:value={search} />
+        <select aria-label="Filter by tag" bind:value={tag}>
+          <option value="">All tags</option>
+          {#if tag && !tags.includes(tag)}<option value={tag}>{tag}</option>{/if}
+          {#each tags as label}<option value={label}>{label}</option>{/each}
+        </select>
+        <button aria-pressed={favorites} onclick={() => favorites = !favorites}>★ Favorites</button>
+        <button disabled={!search && !tag && !favorites} onclick={() => {
+          search = tag = ''
+          favorites = false
+          searchBox?.focus()
+        }}>Clear</button>
+      {/if}
       <button class="mode" disabled={deleting || !images.length} aria-pressed={selecting} onclick={() => {
         if (selecting) clearSelection()
         else selecting = true
@@ -512,10 +533,12 @@
         }}>Dismiss</button>
       </div>
     {/if}
-  {#if images.length || pending}
+  {#if batchId !== undefined && !visible.length}
+    <p role="status">No images remain in this batch.</p>
+  {:else if images.length || pending}
     {#if !visible.length && !pending}<p>No matching images. Clear filters to see all images.</p>{/if}
     <div class="grid" bind:this={grid}>
-      {#each Array(pending) as _, i}
+      {#each Array(batchId === undefined ? pending : 0) as _, i}
         <div class="tile placeholder" aria-hidden="true">
           <div class="loading"><div class="spinner"></div></div>
           {pending === 1 ? 'Generating…' : `Image ${i + 1} of ${pending}`}
@@ -524,7 +547,8 @@
       {#each visible as item, i (item)}
         {@const split = item.name.lastIndexOf('/') + 1}
         {@const status = tileStatus(item)}
-        <button class="tile" aria-pressed={selection.has(item)} aria-disabled={deleting}
+        {@const related = detail && detail.batch_size !== '1' && detail.batch_id === item.batch_id}
+        <button class="tile" class:related aria-pressed={selection.has(item)} aria-disabled={deleting}
           onkeydown={event => {
             if (event.key.toLowerCase() === 'i' && !event.altKey && !event.ctrlKey && !event.metaKey && !event.isComposing && !deleting) {
               pick(item)
@@ -552,7 +576,12 @@
           }}>
           <Picture {...item} />
           {#if selection.has(item)}<span class="check" aria-hidden="true">✓</span>{/if}
-          <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
+          <strong title={item.name}>
+            <span class="path"><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></span>
+            {#if related}
+              <span class="position" role="img" aria-label={`Batch image ${item.batch_position} of ${item.batch_size}`}>{item.batch_position}/{item.batch_size}</span>
+            {/if}
+          </strong>
           {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
           {#if status}
             <span class="badge">
@@ -593,6 +622,9 @@
           {@const item = detail}
           <section tabindex="-1">
             <h2>{item.name}</h2>
+            {#if batchId === undefined && item.batch_size !== '1'}
+              <button disabled={deleting} onclick={() => showBatch(item.batch_id)}>Show batch</button>
+            {/if}
             <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
@@ -645,7 +677,7 @@
               <small role="status">{saving ? 'Saving…' : locked ? 'Editing available after generation or replay.' : ''}</small>
             </div>
             <dl>
-              <dt>Batch</dt><dd>{item.batch}</dd>
+              <dt>Batch</dt><dd>{batchLabel(item)}</dd>
               {#if item.seed !== null}<dt>Seed</dt><dd>{item.seed}</dd>{/if}
               <dt>Models</dt><dd>{item.models.join(', ') || 'None'}</dd>
               <dt>Resolved inputs</dt><dd><code>{item.inputs}</code></dd>
@@ -711,7 +743,10 @@
   .grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 13rem), 1fr)); gap: 1rem }
   strong { display: flex; font-size: .8rem; font-weight: 500; width: 100% }
   bdi { white-space: nowrap; overflow: hidden; text-overflow: ellipsis }
+  .path { display: flex; min-width: 0; color: inherit; font-size: inherit }
   bdi:first-child { color: #abb6bf }
+  .related::after { content: ''; position: absolute; bottom: 3px; inset-inline: .65rem; height: 2px; background: #93dbcc; border-radius: 1px }
+  .position { color: #93dbcc; font-size: inherit; margin-left: auto; padding-left: .4rem; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0 }
   bdi:last-child { flex: none; max-width: 100% }
   :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
