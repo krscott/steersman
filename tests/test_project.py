@@ -196,6 +196,9 @@ def test_gallery(
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
     companion = original.with_suffix(".json")
     record = json.loads(companion.read_text())
+    record["extra"]["steersman_output"].update(
+        batch_id="a · 1 of 3", batch_index=1, batch_size=3
+    )
     record["extra"]["steersman_output"]["resolved_inputs"] = {"path": "🌲\udcff"}
     companion.write_text(json.dumps(record))
     Image.new("RGB", (800, 600)).save(original)
@@ -214,6 +217,8 @@ def test_gallery(
         async with client() as app:
             (item,) = (await app.get("/api/project")).json()["images"]
             assert item["name"] == "album/tree.2.png"
+            assert item["batch_id"] == "a · 1 of 3"
+            assert item["batch_position"] == "2" and item["batch_size"] == "3"
             assert json.loads(item["inputs"]) == {"path": "🌲\udcff"}
             assert item["seed"] == "42" and item["tags"] == ["trees"]
             assert (await app.get(item["original"])).content == original.read_bytes()

@@ -5,7 +5,9 @@
     name: string
     original: string | null
     preview: string | null
-    batch: string
+    batch_id: string
+    batch_position: string
+    batch_size: string
     seed: string | null
     inputs: string
     models: string[]

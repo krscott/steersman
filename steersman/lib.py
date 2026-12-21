@@ -70,7 +70,9 @@ class GalleryImage(Metadata):
     name: str
     original: str | None
     preview: str | None
-    batch: str
+    batch_id: str
+    batch_position: str
+    batch_size: str
     seed: str | None
     inputs: str
     models: list[str]
@@ -446,7 +448,9 @@ def create_app(
             name=_label(path.relative_to(directory)),
             original=register(path, entry.original) if entry.original else None,
             preview=register(*entry.cached) if entry.cached else None,
-            batch=f"{output.batch_id} · {output.batch_index + 1} of {output.batch_size}",
+            batch_id=output.batch_id,
+            batch_position=str(output.batch_index + 1),
+            batch_size=str(output.batch_size),
             seed=_seed(output.seed),
             inputs=json.dumps(output.resolved_inputs, indent=2, ensure_ascii=False)
             .encode("utf-8", "backslashreplace")

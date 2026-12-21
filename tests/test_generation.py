@@ -872,7 +872,7 @@ def test_generator(
             assert {f["key"]: f["value"] for f in copied["fields"]} == job["values"]
             job.update(path=item["source"], revision=copied["revision"])
             (other,) = (await app.post(url, json=job)).json()
-            assert other["batch"] != item["batch"]
+            assert other["batch_id"] != item["batch_id"]
             assert original.exists() != annotated
             assert metadata.read_bytes() == before
 
@@ -1916,7 +1916,8 @@ def test_upgrade(
             headers={"Origin": origin},
         ) as app:
             a, b = (await app.get("/api/project")).json()["images"]
-            assert b["batch"].endswith("3 of 3") and a["seed"] == "42"
+            assert b["batch_position"] == b["batch_size"] == "3"
+            assert a["seed"] == "42"
             app.headers["X-Steersman"] = "metadata"
             assert (
                 await app.post(
@@ -1929,7 +1930,7 @@ def test_upgrade(
             copied = form.json()
             values = {f["key"]: f["value"] for f in copied["fields"]}
             if checkpoint:
-                assert values["positive"] == "kite" and g["batch_id"] in b["batch"]
+                assert values["positive"] == "kite" and g["batch_id"] == b["batch_id"]
             else:
                 assert values["expanded_prompt"] == g["expanded_prompt"]
             values["seed"] = "43"

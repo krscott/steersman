@@ -37,6 +37,11 @@ to that image’s companion, even without an original or a ComfyUI connection.
 Avoid concurrent external edits or directory changes while saving. If another
 tab saved first, reload. Restart to rescan after external edits.
 
+Select one image from a multi-image batch to see a mint line and the original
+position on each visible member. **Show batch** in Details shows all remaining
+members regardless of filters. **Back to gallery** restores your filters and
+clears the selection if any selected images would be hidden.
+
 ### Delete and Undo
 
 Click a tile to select just that image. Ctrl-click or Cmd-click toggles it.
