@@ -28,7 +28,7 @@ from steersman.companion import (
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
 from steersman.form import Form, FormField, media_fields, read_form
-from steersman.model_files import preflight
+from steersman.model_files import output_classes, preflight, required_models
 
 type Exporter = Callable[[Document, Form | None, Document], Export]
 
@@ -177,6 +177,75 @@ def upload(
         client.upload_image(source.name, source.data)
 
 
+class CaptureError(ValueError):
+    pass
+
+
+def text_previews(output: Output) -> dict[str, str]:
+    """Map each consumed TextGenerate output to its own history node."""
+    generators = {
+        key for key, node in output.prompt.items() if node.class_type == "TextGenerate"
+    }
+    used: set[str] = set()
+    previews: dict[str, str] = {}
+    for key, node in output.prompt.items():
+        for name, value in node.inputs.items():
+            match value:
+                case [str(parent), slot] if parent in generators:
+                    if type(slot) is not int or slot != 0:
+                        raise CaptureError("Expected TextGenerate output slot 0.")
+                    used.add(parent)
+                    if node.class_type == "PreviewAny" and name == "source":
+                        if parent in previews:
+                            raise CaptureError(
+                                "Keep only one PreviewAny per TextGenerate output."
+                            )
+                        previews[parent] = key
+                case _:
+                    pass
+    if used != previews.keys():
+        raise CaptureError(
+            "Connect each TextGenerate output directly to one PreviewAny."
+        )
+    return previews
+
+
+def _freeze(
+    output: Output, previews: dict[str, str], result: Result, sinks: set[str] | None
+) -> None:
+    if not previews:
+        return
+    replacements: dict[str, str] = {}
+    for generator, preview in previews.items():
+        match result.outputs.get(preview, {}).get("text"):
+            case [str(text)] if text.strip():
+                replacements[generator] = replacements[preview] = text
+            case _:
+                raise CaptureError(
+                    f"Expected one nonblank text value from PreviewAny {preview}. "
+                    "Check ComfyUI history before submitting again."
+                )
+    output.submitted_prompt = output.prompt
+    output.prompt = {
+        key: node.model_copy(deep=True)
+        for key, node in output.prompt.items()
+        if key not in replacements
+    }
+    for node in output.prompt.values():
+        for name, value in node.inputs.items():
+            match value:
+                case [str(parent), slot] if parent in replacements:
+                    if type(slot) is not int or slot != 0:
+                        raise CaptureError("Cannot freeze this PreviewAny output slot.")
+                    node.inputs[name] = replacements[parent]
+                case _:
+                    pass
+    if output.model_pins:
+        assert sinks is not None
+        required = required_models(output, sinks)
+        output.model_pins = [pin for pin in output.model_pins if pin.model in required]
+
+
 def generate(
     project: Path,
     client: ComfyUI,
@@ -212,10 +281,20 @@ def generate(
         except ValueError:  # Different drives
             relative = str(path)
         recorded[key] = relative
-    preflight(client, output, models_dir, replay=False, sinks=resolved.sinks)
+    previews = text_previews(output)
+    sinks = resolved.sinks
+    if previews and sinks is None and models_dir is not None:
+        sinks = output_classes(client.object_info())
+    preflight(client, output, models_dir, replay=False, sinks=sinks)
     upload(client, resolved.workflow, output, selected, paths=recorded)
     return save_batch(
-        project, client.submit(resolved.prompt), resolved.workflow, output, polls=polls
+        project,
+        client.submit(resolved.prompt),
+        resolved.workflow,
+        output,
+        previews=previews,
+        sinks=sinks,
+        polls=polls,
     )
 
 
@@ -225,10 +304,14 @@ def save_batch(
     workflow: Document,
     output: Output,
     *,
+    previews: dict[str, str],
+    sinks: set[str] | None,
     copies: dict[str, bytes] | None = None,
     polls: int = 600,
 ) -> list[Path]:
-    files = _files(submission, polls)
+    result = _completed(submission, polls)
+    files = _files(result)
+    _freeze(output, previews, result, sinks)
     directory = project / output.batch_id
     originals: list[Path] = []
     output.batch_size = len(files)
@@ -259,13 +342,16 @@ def save_batch(
     return originals
 
 
-def _files(submission: Submission, polls: int) -> list[tuple[MediaFile, int]]:
+def _completed(submission: Submission, polls: int) -> Result:
     if submission.node_errors:
         raise RuntimeError(
             f"ComfyUI accepted prompt {submission.prompt_id} with node errors. "
             "Check the queue and rejected outputs before submitting again."
         )
-    result = _wait(submission, polls)
+    return _wait(submission, polls)
+
+
+def _files(result: Result) -> list[tuple[MediaFile, int]]:
     if result.invalid_image_refs:
         raise ValueError(
             "ComfyUI returned an invalid output or temporary image reference"
@@ -292,7 +378,7 @@ class ReplayMismatch(ValueError):
 def replay_image(
     submission: Submission, output: Output, identity: ResultIdentity | None
 ) -> bytes:
-    files = _files(submission, 600)
+    files = _files(_completed(submission, 600))
     if len(files) != output.batch_size:
         raise ReplayMismatch(
             f"Expected {output.batch_size} images, received {len(files)}."

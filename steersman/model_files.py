@@ -86,7 +86,7 @@ def output_classes(catalog: Document) -> set[str]:
     }
 
 
-def _required(output: Output, sinks: set[str]) -> list[ModelName]:
+def required_models(output: Output, sinks: set[str]) -> list[ModelName]:
     # ComfyUI executes only ancestors of output nodes. Disconnected loaders
     # can refer to files that are no longer installed.
     pending = [key for key, node in output.prompt.items() if node.class_type in sinks]
@@ -138,7 +138,7 @@ def preflight(
             )
         if sinks is None:
             sinks = output_classes(client.object_info())
-        required = _required(output, sinks)
+        required = required_models(output, sinks)
         if expected and (
             len(expected) != len(output.model_pins) or expected.keys() != set(required)
         ):

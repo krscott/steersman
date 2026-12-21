@@ -155,6 +155,22 @@ before moving the backup aside and repeating the dry run. Completed upgrades
 are skipped. To undo one, stop the server, move its native JSON aside and
 restore the verified backup to the original JSON name.
 
+## Generated captions
+
+For new generations that use `TextGenerate`, connect output 0 directly to
+one `PreviewAny` source as well as the text consumer. Steersman checks the
+wiring before submission. Each preview must return one nonblank string in
+its history `text` list. Missing or ambiguous text stops the whole batch
+before download. Check ComfyUI history for the completed images.
+
+Each companion retains the editable workflow, form values and original
+API graph in `extra.steersman_output.submitted_prompt`. Copy to Generator
+and Save to ComfyUI use those settings. Generating again runs the text
+generator again. Replay uses `prompt`, where the exact text replaces the
+links and the generator and its preview are removed. Model pins cover the
+remaining execution. Disconnected loaders can still prevent garbage
+collection. Older records without a submitted prompt replay as recorded.
+
 ## Replay
 
 Select a missing image and choose **Replay to restore original**. Only replay
