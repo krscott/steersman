@@ -21,6 +21,7 @@ MODEL_LOADERS = {
     "LoraLoaderModelOnly": ("loras", "lora_name"),
     "ControlNetLoader": ("controlnet", "control_net_name"),
     "DiffControlNetLoader": ("controlnet", "control_net_name"),
+    "VAELoader": ("vae", "vae_name"),
     "UNETLoader": ("diffusion_models", "unet_name"),
     "CLIPLoader": ("text_encoders", "clip_name"),
     "DualCLIPLoader": ("text_encoders", "clip_name1", "clip_name2"),
@@ -29,6 +30,27 @@ MODEL_LOADERS = {
     "GLIGENLoader": ("gligen", "gligen_name"),
 }
 _FOLDERS = {spec[0] for spec in MODEL_LOADERS.values()}
+
+
+def model_file(folder: str, value: object) -> ModelName | None:
+    if not isinstance(value, str):
+        return None
+    # VAELoader.load_vae routes extensionless options and these exact video
+    # stems to built-ins or vae_approx, even if a matching vae file exists.
+    if folder == "vae" and (
+        not Path(value).suffix
+        or value.rsplit(".", 1)[0]
+        in {
+            "taehv",
+            "lighttaew2_2",
+            "lighttaew2_1",
+            "lighttaehy1_5",
+            "taeltx_2",
+            "taeh3",
+        }
+    ):
+        return None
+    return ModelName(folder=folder, name=value)
 
 
 def model_field(key: str) -> bool:
@@ -118,9 +140,8 @@ def required_models(output: Output, sinks: set[str]) -> list[ModelName]:
         node = output.prompt[key]
         if spec := MODEL_LOADERS.get(node.class_type):
             for field in spec[1:]:
-                value = node.inputs.get(field)
-                if isinstance(value, str):
-                    names[ModelName(folder=spec[0], name=value)] = None
+                if model := model_file(spec[0], node.inputs.get(field)):
+                    names[model] = None
     return list(names)
 
 
@@ -145,8 +166,12 @@ def preflight(
         if sinks is None:
             sinks = output_classes(client.object_info())
         required = required_models(output, sinks)
+        # Older companions pinned all supported loaders except VAELoader.
+        pinned = required
+        if replay and not any(model.folder == "vae" for model in expected):
+            pinned = [model for model in required if model.folder != "vae"]
         if expected and (
-            len(expected) != len(output.model_pins) or expected.keys() != set(required)
+            len(expected) != len(output.model_pins) or expected.keys() != set(pinned)
         ):
             raise ModelError(
                 "Saved model identities disagree with the prompt. Check installed output nodes and the companion."

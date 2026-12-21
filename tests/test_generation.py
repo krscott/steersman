@@ -16,7 +16,7 @@ from pydantic import JsonValue
 
 from steersman.__main__ import main
 from steersman.comfyui import ComfyUI, Document, ExecutionError
-from steersman.companion import ModelReference, parse_companion
+from steersman.companion import ModelReference, PromptNode, parse_companion
 from steersman.exporter import export_with_catalog, export_workflow
 from steersman.form import Form, read_form
 from steersman.generation import Export, generate, resolve
@@ -1569,13 +1569,37 @@ def test_model_preflight(
     script.append((INFO, 200, b"{}"))
     with pytest.raises(ModelError, match="output nodes"):
         preflight(client, output, tmp_path, replay=True)
-    script.extend([info, found, info, found, info, found])
+    output.prompt["17"].inputs["vae"] = ["19", 0]
+    vae = PromptNode(class_type="VAELoader", inputs={"vae_name": "color.safetensors"})
+    output.prompt["19"] = vae
+    listing_vae = ("GET /comfy/models/vae", 200, b'["color.safetensors"]')
+    checks = [info, listing_vae, found]
+    # A companion from before VAE pinning still verifies its checkpoint.
+    script.extend(checks * 2)
     preflight(client, output, tmp_path, replay=True)
     file.write_bytes(b"two")
     with pytest.raises(ModelError, match="Wrong model"):
         preflight(client, output, tmp_path, replay=True)
     output.model_pins = []
-    preflight(client, output, None, replay=True)
+    script.extend(checks * 3)
+    preflight(client, output, None, replay=False)
+    assert not output.model_pins
+    weights = tmp_path / "vae/color.safetensors"
+    weights.parent.mkdir()
+    weights.write_bytes(b"color")
+    preflight(client, output, tmp_path, replay=False)
+    assert {pin.model.folder: pin.sha256 for pin in output.model_pins} == {
+        "vae": hashlib.sha256(b"color").hexdigest(),
+        "checkpoints": hashlib.sha256(b"two").hexdigest(),
+    }
+    weights.write_bytes(b"changed")
+    with pytest.raises(ModelError, match="Wrong model at vae/color"):
+        preflight(client, output, tmp_path, replay=True)
+    output.model_pins = []
+    for name in ("pixel_space", "taesdxl", "taehv.safetensors"):
+        vae.inputs["vae_name"] = name
+        script.extend([info, found])
+        preflight(client, output, None, replay=True)
 
 
 @pytest.mark.parametrize(
@@ -1867,6 +1891,7 @@ def test_upgrade(
                 [("GET /comfy/models/checkpoints", 200, b'["cloud.safetensors"]')]
                 if checkpoint
                 else [
+                    ("GET /comfy/models/vae", 200, b'["color.safetensors"]'),
                     ("GET /comfy/models/text_encoders", 200, b'["words.safetensors"]'),
                     ("GET /comfy/models/diffusion_models", 200, b'["sky.safetensors"]'),
                 ]

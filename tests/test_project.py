@@ -642,6 +642,19 @@ def test_gc_model_identity(tmp_path: Path, gc_cli: Callable[..., str]) -> None:
     output["prompt"]["1"]["inputs"]["vae"] = ["3", 0]
     metadata.write_text(json.dumps(data))
     assert "--apply" not in gc_cli(*args)
+    vae = tmp_path / "vae" / model.name
+    vae.parent.mkdir()
+    vae.write_bytes(model.read_bytes())
+    output["model_pins"].append(
+        dict(
+            model=dict(folder="vae", name=vae.name),
+            sha256=output["model_pins"][0]["sha256"],
+        )
+    )
+    metadata.write_text(json.dumps(data))
+    assert "--apply" in gc_cli(*args)
+    vae.write_bytes(b"changed")
+    assert "--apply" not in gc_cli(*args)
     metadata.write_bytes(original)
     token = gc_cli(*args).split("--apply ")[1].split()[0]
     model.write_bytes(b"changed")
