@@ -16,7 +16,7 @@
     <img src={preview} alt={full ? `Preview of ${name}` : ''} loading={full ? 'eager' : 'lazy'}
       onerror={() => previewFailed = true} />
   {:else}
-    {#if full}<span role="img" aria-label="Image unavailable"></span>{:else}No preview{/if}
+    {#if full}<span role="img" aria-label={`Image unavailable: ${name}`}></span>{:else}No preview{/if}
   {/if}
 </span>
 

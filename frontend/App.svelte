@@ -199,6 +199,7 @@
         confirmation?.showModal()
       } else {
         confirmation?.close()
+        await exitViewerFullscreen()
         viewer?.close()
         browsing = []
         const position = visible.findIndex(item => items.includes(item))
@@ -278,8 +279,17 @@
     } else searchBox?.focus()
   }
 
+  // Let the window and gallery grid return to their normal size before scrolling.
+  async function exitViewerFullscreen() {
+    if (viewer?.contains(document.fullscreenElement)) {
+      await document.exitFullscreen().catch(() => {})
+    }
+  }
+
   async function closeViewer() {
     if (!browsing.length) return
+    await exitViewerFullscreen()
+    if (viewer?.open || !browsing.length) return
     const current = visible.indexOf(browsing[index])
     if (current < 0) clearSelection()
     browsing = []
@@ -374,8 +384,8 @@
   let enteringFullscreen: Promise<void> | undefined
 
   function fullscreen(stage: HTMLElement) {
-    // A dialog cannot itself enter fullscreen. Removing its stage also exits
-    // fullscreen and isolates late events from the next opening.
+    // A dialog cannot itself enter fullscreen. Give each opening its own stage.
+    stage.focus()
     function changed() {
       if (document.fullscreenElement !== stage && stage.isConnected) {
         confirmation?.close()
@@ -555,17 +565,17 @@
         </button>
       {/each}
     </div>
-    <dialog class="viewer" bind:this={viewer} aria-label="Image viewer"
+    <dialog class="viewer" bind:this={viewer} aria-label="Image viewer" aria-keyshortcuts="ArrowLeft ArrowRight Delete Escape"
       onclose={() => { if (!viewer?.open) closeViewer() }}
       oncancel={event => { if (deleting) event.preventDefault() }}>
       {#if browsing.length}
         <button class="stage" use:fullscreen disabled={deleting} onclick={() => viewer?.close()}
-          aria-label="Return to gallery" aria-keyshortcuts="Escape">
+          aria-live="polite" aria-atomic="true">
+          <span class="sr-only">Return to gallery. {index + 1} of {browsing.length}.</span>
           {#key browsing[index]}
             <Picture {...browsing[index]} full />
           {/key}
         </button>
-        <span class="sr-only" aria-live="polite">{index + 1} of {browsing.length}, {browsing[index].name}</span>
       {/if}
     </dialog>
   {:else}
