@@ -264,7 +264,7 @@ def convert(graph: Object, digest: str | None, size: tuple[int, int] | None) -> 
         else None
     )
     data = record_companion(graph, output, identity)
-    if graph["version"] != 0.4:
+    if graph["version"] != 0.4 or "definitions" in graph:
         raise ValueError
     read_form(graph)
     _check_graph(cast(dict[str, Any], graph), output)

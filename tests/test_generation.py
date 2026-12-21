@@ -1933,6 +1933,7 @@ def test_upgrade_skips(
 ) -> None:
     graph = legacy_graph()
     raw = json.dumps(graph).encode()
+    (tmp_path / "subgraphs.json").write_text(json.dumps(dict(graph, definitions={})))
     for name in ["blocked", "linked", "damaged", "valid", "ambiguous"]:
         (tmp_path / f"{name}.json").write_bytes(raw)
     (tmp_path / "ambiguous.PNG").write_bytes(image_bytes("PNG", (512, 512)))
