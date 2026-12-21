@@ -16,9 +16,9 @@ Steersman scans the project at startup. Restart to pick up external changes. The
 shows tracked PNG, JPEG, GIF and WebP images and their generation details
 even when ComfyUI is offline. Tap, double-click or press Enter to open a
 tile. The whole image fits the screen, or the browser window if fullscreen
-is unavailable. Move the pointer, tap or press Tab to reveal controls.
-Use Left and Right to browse and Escape to close. The viewer selects
-the current image as you browse. If an original is missing, the viewer uses the
+is unavailable. Use Left and Right to browse. Press Escape or click or tap
+anywhere to return to the gallery. The last image you viewed is selected,
+focused and scrolled into view. If an original is missing, the viewer uses the
 last saved preview when available. See [Project discovery](#project-discovery)
 for preview storage and trust assumptions. Anyone with server access can read
 the listed images, previews and metadata and edit tags and favorites.

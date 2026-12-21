@@ -201,6 +201,7 @@
       const result = await response.json()
       if (!response.ok) {
         confirmation?.close()
+        viewer?.close()
         noticeText = typeof result.detail === 'string' ? result.detail : 'Check the selection and try again.'
       } else if (!Array.isArray(result)) {
         // A later fullscreen transition would cover the modal warning.
@@ -214,6 +215,7 @@
         confirmation?.showModal()
       } else {
         confirmation?.close()
+        await exitViewerFullscreen()
         viewer?.close()
         browsing = []
         const position = visible.findIndex(item => items.includes(item))
@@ -233,6 +235,7 @@
       }
     } catch {
       confirmation?.close()
+      viewer?.close()
       noticeText = 'Couldn’t confirm deletion status. Reload the gallery to check.'
     } finally {
       deleting = false
@@ -286,12 +289,23 @@
   function focusResult(position: number) {
     const tiles = grid?.querySelectorAll<HTMLButtonElement>('button.tile')
     const next = tiles?.[Math.min(position, tiles.length - 1)]
-    if (next) next.focus()
-    else searchBox?.focus()
+    if (next) {
+      next.focus({preventScroll: true})
+      next.scrollIntoView({block: 'center'})
+    } else searchBox?.focus()
+  }
+
+  // Let the window and gallery grid return to their normal size before scrolling.
+  async function exitViewerFullscreen() {
+    if (viewer?.contains(document.fullscreenElement)) {
+      await document.exitFullscreen().catch(() => {})
+    }
   }
 
   async function closeViewer() {
     if (!browsing.length) return
+    await exitViewerFullscreen()
+    if (viewer?.open || !browsing.length) return
     const current = visible.indexOf(browsing[index])
     if (current < 0) clearSelection()
     browsing = []
@@ -378,38 +392,22 @@
   }
 
   function select(next: number) {
-    revealControls()
     if (next < 0 || next >= browsing.length) return
     index = next
     pick(browsing[index])
   }
 
-  let controls = $state(false)
-  let hideControls: number
-
-  function revealControls() {
-    controls = true
-    window.clearTimeout(hideControls)
-    hideControls = window.setTimeout(() => {
-      controls = false
-      if (viewer?.querySelector('nav :focus:not(:focus-visible)')) viewer.focus()
-    }, 2400)
-  }
-
   let enteringFullscreen: Promise<void> | undefined
 
   function fullscreen(stage: HTMLElement) {
-    // A dialog cannot itself enter fullscreen. Removing its stage also exits
-    // fullscreen and isolates late events from the next opening.
+    // A dialog cannot itself enter fullscreen. Give each opening its own stage.
+    stage.focus()
     function changed() {
       if (document.fullscreenElement !== stage && stage.isConnected) {
         confirmation?.close()
         viewer?.close()
       }
     }
-    // Touch browsers can retarget a click after pointerup. Keep hidden
-    // buttons out of hit testing until the click has a target.
-    stage.addEventListener('click', revealControls)
     stage.addEventListener('fullscreenchange', changed)
     if (document.fullscreenEnabled) {
       // The modal already fills the viewport if the request is denied.
@@ -417,9 +415,7 @@
     }
     return {destroy() {
       enteringFullscreen = undefined
-      stage.removeEventListener('click', revealControls)
       stage.removeEventListener('fullscreenchange', changed)
-      window.clearTimeout(hideControls)
     }}
   }
 
@@ -528,18 +524,15 @@
         </nav>
       {/if}
     </dialog>
-    {#snippet notice()}
-      {#if noticeText}
-        <div class="notice" role="alert">
-          {noticeText}
-          <button onclick={() => {
-            noticeText = ''
-            if (!viewer?.open) detailsToggle?.focus({preventScroll: true})
-          }}>Dismiss</button>
-        </div>
-      {/if}
-    {/snippet}
-    {#if !browsing.length}{@render notice()}{/if}
+    {#if noticeText && !browsing.length}
+      <div class="notice" role="alert">
+        {noticeText}
+        <button onclick={() => {
+          noticeText = ''
+          detailsToggle?.focus({preventScroll: true})
+        }}>Dismiss</button>
+      </div>
+    {/if}
   {#if batchId !== undefined && !visible.length}
     <p role="status">No images remain in this batch.</p>
   {:else if images.length || pending}
@@ -601,26 +594,17 @@
         </button>
       {/each}
     </div>
-    <dialog onpointermove={event => { if (event.pointerType === 'mouse') revealControls() }} class="viewer" bind:this={viewer} aria-label="Image viewer"
+    <dialog class="viewer" bind:this={viewer} aria-label="Image viewer" aria-keyshortcuts="ArrowLeft ArrowRight Delete Escape"
       onclose={() => { if (!viewer?.open) closeViewer() }}
       oncancel={event => { if (deleting) event.preventDefault() }}>
       {#if browsing.length}
-        <div class="stage" use:fullscreen>
+        <button class="stage" use:fullscreen disabled={deleting} onclick={() => viewer?.close()}
+          aria-live="polite" aria-atomic="true">
+          <span class="sr-only">Return to gallery. {index + 1} of {browsing.length}.</span>
           {#key browsing[index]}
             <Picture {...browsing[index]} full />
           {/key}
-          <nav class:controls>
-            <button aria-label="Previous" aria-disabled={index === 0} onclick={() => select(index - 1)}>←</button>
-            <small aria-live="polite">{index + 1} / {browsing.length}</small>
-            <button aria-label="Next" aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>→</button>
-            <button class="danger" aria-disabled={locked}
-              onclick={() => remove([browsing[index]])}>Delete</button>
-            <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
-            <small class="filename" aria-live="polite">{browsing[index].name}</small>
-            <small>Undo in Trash until the server stops.</small>
-          </nav>
-          {@render notice()}
-        </div>
+        </button>
       {/if}
     </dialog>
   {:else}
@@ -786,18 +770,10 @@
   dialog::backdrop { background: #000c }
   dialog nav { margin: 0; display: flex; gap: .5rem; align-items: center; padding: .75rem; position: sticky; z-index: 1; top: 0; background: inherit; flex-wrap: wrap }
   .delete nav > button:last-of-type { margin-left: auto }
-  .filename { flex-basis: 100%; max-height: 4.5em; overflow: auto; white-space: pre-wrap }
   :global(html):has(.viewer[open]) { overflow: hidden; scrollbar-gutter: auto }
   .viewer { position: fixed; inset: 0; margin: 0; width: 100%; height: 100dvh; max-width: none; max-height: none; background: black; border-radius: 0; overflow: hidden }
-  .stage { position: absolute; inset: 0; background: black }
-  .stage nav { position: absolute; inset: 0 0 auto; background: #000b; opacity: 0; pointer-events: none }
-  .stage nav.controls, .stage nav:focus-within { opacity: 1; pointer-events: auto }
-  .stage button { min-width: 44px; min-height: 44px }
-  .stage .danger { margin-left: auto }
-  .stage .notice { position: absolute; inset: auto 0 0; max-height: 45%; overflow: auto }
-  @media (hover: hover) {
-    .stage nav:hover { opacity: 1; pointer-events: auto }
-  }
+  button.stage, button.stage:hover { position: absolute; inset: 0; width: 100%; height: 100%; background: black; padding: 0; border-radius: 0; outline: none }
+  .sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%) }
   .workspace { display: grid; grid-template-columns: minmax(0, 1fr) auto; min-width: 0 }
   .details { position: sticky; top: 0; align-self: start; background: #1d2025; padding: .5rem; border-left: 1px solid #32383f }
   .details.expanded { width: clamp(17rem, 24vw, 24rem); height: 100dvh; box-sizing: border-box; display: flex; flex-direction: column }
