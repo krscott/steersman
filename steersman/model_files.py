@@ -72,6 +72,7 @@ def _downloadable(model: ModelName) -> bool:
     path = Path(model.name)
     return (
         model.folder in _FOLDERS
+        and model_file(model.folder, model.name) is not None
         and "\\" not in model.name
         and ".git" not in path.parts
         and path.suffix == ".safetensors"

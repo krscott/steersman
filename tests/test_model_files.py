@@ -74,6 +74,17 @@ def test_authorization(
     for name in (".safetensors", ".git/test.safetensors"):
         with pytest.raises(ModelError, match="supported"):
             download(tmp_path, ModelName(folder="loras", name=name), DIGEST, SOURCE)
+    with pytest.raises(ModelError, match="supported"):
+        download(
+            tmp_path, ModelName(folder="vae", name="taehv.safetensors"), DIGEST, SOURCE
+        )
+    with pytest.raises(ModelError, match="Register"):
+        download(
+            tmp_path,
+            ModelName(folder="vae", name="sub/taehv.safetensors"),
+            DIGEST,
+            SOURCE,
+        )
     custom = ModelName(folder="custom_nodes", name=MODEL.name)
     register(custom, sha256=DIGEST, source=SOURCE)
     with pytest.raises(ModelError, match="supported"):
