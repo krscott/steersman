@@ -37,6 +37,11 @@ to that image’s companion, even without an original or a ComfyUI connection.
 Avoid concurrent external edits or directory changes while saving. If another
 tab saved first, reload. Restart to rescan after external edits.
 
+Selecting one image marks visible members of its batch with a mint line and
+their original positions. Choose **Show batch** in Details to see the whole
+batch. **Back to gallery** restores your filters and clears the selection
+if any selected images would be hidden.
+
 ### Delete and Undo
 
 Click a tile to select just that image. Ctrl-click or Cmd-click toggles it.
