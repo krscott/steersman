@@ -467,7 +467,7 @@
     </div>
     <div class="filters">
       {#if batchId !== undefined}
-        <button disabled={deleting} bind:this={backButton} onclick={() => showBatch()}>← Back to gallery</button>
+        <button disabled={saving || deleting} bind:this={backButton} onclick={() => showBatch()}>← Back to gallery</button>
         <span>Showing one batch</span>
       {:else}
         <input type="search" aria-label="Search gallery" placeholder="Search gallery" bind:this={searchBox} bind:value={search} />
@@ -763,7 +763,7 @@
   bdi:first-child { color: #abb6bf }
   .related::after { content: ''; position: absolute; bottom: 3px; inset-inline: .65rem; height: 2px; background: #93dbcc; border-radius: 1px }
   .position { color: #93dbcc; font-size: inherit; margin-left: auto; padding-left: .4rem; max-width: 50%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex-shrink: 0 }
-  bdi:last-of-type { flex: none; max-width: 100% }
+  bdi:last-child { flex: none; max-width: 100% }
   :global(button) { color: inherit; font: inherit; background: #24282e; border: none; border-radius: .5rem; padding: .65rem; cursor: pointer }
   button:hover:not([aria-disabled=true]) { background: #353c45 }
   .review { padding: .75rem; margin-block: .75rem; background: #33261d; border-radius: .5rem; font-size: .9rem }
