@@ -131,6 +131,30 @@ Python callers can pass `sources={"photo": Path("input.png")}` to
 relative to its directory (absolute across drives) and SHA-256 by field key
 in `extra.steersman_output.sources`. Replay resolves relative paths from each companion.
 
+## Upgrade legacy PNG companions
+
+Stop the server and other writers. In a trusted project, preview the recursive
+conversion offline, then repeat with the token from that dry run.
+
+```sh
+steersman ./project --upgrade
+steersman ./project --upgrade --apply TOKEN
+```
+
+This converts supported schema-1 `extra.generation` workflows to native
+companions, even for partial batches. The editable FLUX text is the frozen
+caption. The original request and submitted graph remain in the backup.
+Existing PNGs are validated and hashed, never rewritten. Missing originals
+have no checksum. No model pins are inferred.
+
+Each replacement leaves a byte-for-byte `name.json.bak` beside `name.json`.
+The filesystem must support hard links. Keep backups private. An existing
+backup blocks conversion. After interruption,
+check the reported file and compare any backup with the unconverted JSON
+before moving the backup aside and repeating the dry run. Completed upgrades
+are skipped. To undo one, stop the server, move its native JSON aside and
+restore the verified backup to the original JSON name.
+
 ## Replay
 
 Select a missing image and choose **Replay to restore original**. Only replay

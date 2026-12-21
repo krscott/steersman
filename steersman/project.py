@@ -16,7 +16,7 @@ from PIL.PngImagePlugin import PngInfo
 from steersman.companion import Companion, Output, decode_json, validate_companion
 
 _LOG = logging.getLogger(__name__)
-_CACHE = ".steersman-previews"
+PREVIEW_CACHE = ".steersman-previews"
 TRASH = ".steersman-trash"
 _SIZE = 512
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -63,7 +63,7 @@ def _preview(
 ) -> tuple[Path, stat_result] | None:
     if original.suffix.lower() not in IMAGE_SUFFIXES:
         return None
-    cache = root / _CACHE
+    cache = root / PREVIEW_CACHE
     identity = json.dumps(
         [str(original.relative_to(root)), output.batch_id, output.batch_index]
     )
@@ -148,9 +148,10 @@ def discover(
             raise error
         _LOG.warning("%s", error)
 
-    reserved = {_CACHE, TRASH}
+    reserved = {PREVIEW_CACHE, TRASH}
     if reserved.intersection(start.parts):
         raise ValueError("Choose a project outside Trash and preview directories")
+    warned = False
     for directory, dirs, files in start.walk(on_error=on_error):
         dirs[:] = [name for name in dirs if name not in reserved]
         for name in files:
@@ -164,6 +165,19 @@ def discover(
                     continue
                 data = path.read_bytes()
                 obj = decode_json(data, reject_duplicates=read_only)
+                if not read_only and not warned and isinstance(obj, dict):
+                    extra = obj.get("extra")
+                    if isinstance(extra, dict) and "steersman_output" not in extra:
+                        generation = extra.get("generation")
+                        if (
+                            isinstance(generation, dict)
+                            and generation.get("schema_version") == 1
+                            and "api_prompt" in generation
+                        ):
+                            _LOG.warning(
+                                "Possible legacy outputs skipped. Run steersman PROJECT --upgrade to preview conversion."
+                            )
+                            warned = True
                 if read_only:
                     match obj:
                         case {"extra": {"steersman_output": _}}:

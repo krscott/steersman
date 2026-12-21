@@ -56,7 +56,7 @@ def _seed(output: Output) -> int | None:
     return seeds.pop() if len(seeds) == 1 else None
 
 
-def _record(
+def record_companion(
     graph: Document, output: Output, identity: ResultIdentity | None = None
 ) -> bytes:
     extra = graph.get("extra", {})
@@ -117,7 +117,7 @@ def resolve(
         output.resolved_inputs[field.key] = value
     output.seed = _seed(output)
     # Reject unusable companions before queueing, even for a seedless graph.
-    _record(result.workflow, output)
+    record_companion(result.workflow, output)
     return result, output
 
 
@@ -172,7 +172,7 @@ def upload(
     for key, source in sources.items():
         path = paths[key] if paths is not None else source.name
         output.sources[key] = SourceMedia(path=path, sha256=source.sha256)
-    _record(workflow, output)
+    record_companion(workflow, output)
     for source in sources.values():
         client.upload_image(source.name, source.data)
 
@@ -240,7 +240,7 @@ def save_batch(
         identity = ResultIdentity(
             node=file.node_id, index=position, sha256=hashlib.sha256(data).hexdigest()
         )
-        record = _record(workflow, output, identity)
+        record = record_companion(workflow, output, identity)
         with ExitStack() as rollback:
             writes = {original: data, companion_path(original): record}
             if index == 0:

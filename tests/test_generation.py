@@ -2,6 +2,8 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
+import sys
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +14,7 @@ import pytest
 from PIL import Image, UnidentifiedImageError
 from pydantic import JsonValue
 
+from steersman.__main__ import main
 from steersman.comfyui import ComfyUI, Document, ExecutionError
 from steersman.companion import ModelReference, parse_companion
 from steersman.exporter import export_with_catalog, export_workflow
@@ -20,6 +23,7 @@ from steersman.generation import Export, generate, resolve
 from steersman.lib import create_app
 from steersman.model_files import ModelError, preflight
 from steersman.project import discover
+from steersman.upgrade import upgrade
 
 type Server = tuple[ComfyUI, list[tuple[str, int, bytes]]]
 WORKFLOW = Path(__file__).parents[1] / "experiments/comfyui/workflow.json"
@@ -36,9 +40,9 @@ def expected_prompt() -> Document:
     return prompt
 
 
-def image_bytes(fmt: str) -> bytes:
+def image_bytes(fmt: str, size: tuple[int, int] = (160, 120)) -> bytes:
     buf = BytesIO()
-    Image.new("RGB", (160, 120), "red").save(buf, fmt)
+    Image.new("RGB", size, "red").save(buf, fmt)
     return buf.getvalue()
 
 
@@ -1631,3 +1635,374 @@ def test_missing_checkpoint_export(
     )
     with pytest.raises(ModelError, match="Missing.*checkpoints/missing.safetensors"):
         generate(tmp_path, client, "example.json")
+
+
+def legacy_graph(*, checkpoint: bool = False) -> dict[str, Any]:
+    caption = "  A blue kite\nabove a pier.  "
+    latent = dict(width=512, height=512, batch_size=3)
+
+    def node(kind: str, **inputs: object) -> dict[str, Any]:
+        return dict(class_type=kind, inputs=inputs)
+
+    prompt = {
+        "3": node(
+            "KSampler",
+            seed=42,
+            steps=4,
+            cfg=1,
+            sampler_name="euler",
+            scheduler="simple",
+            denoise=1,
+            model=["4", 0],
+            positive=["6", 0],
+            negative=["7", 0],
+            latent_image=["5", 0],
+        ),
+        "4": node("UNETLoader", unet_name="sky.safetensors", weight_dtype="default"),
+        "5": node("EmptyFlux2LatentImage", **latent),
+        "6": node("CLIPTextEncode", text=caption, clip=["10", 0]),
+        "7": node("CLIPTextEncode", text="", clip=["10", 0]),
+        "8": node("VAEDecode", samples=["3", 0], vae=["11", 0]),
+        "9": node("SaveImage", images=["8", 0], filename_prefix="kite"),
+        "10": node(
+            "CLIPLoader", clip_name="words.safetensors", type="flux", device="default"
+        ),
+        "11": node("VAELoader", vae_name="color.safetensors"),
+    }
+    generation: dict[str, Any] = dict(
+        schema_version=1,
+        request=dict(
+            model="flux3-klein", positive="kite", negative="", seed=42, **latent
+        ),
+        model_files=[
+            "diffusion_models/sky.safetensors",
+            "text_encoders/words.safetensors",
+            "vae/color.safetensors",
+        ],
+        prompt_id="synthetic",
+        batch_index=2,
+        expanded_prompt=caption,
+        api_prompt=prompt,
+        submitted_api_prompt={"13": node("TextGenerate", prompt="kite")},
+        submitted_workflow={"id": "synthetic-workflow"},
+    )
+    if checkpoint:
+        generation["request"]["model"] = "sdxl-base"
+        generation.update(
+            batch_id="12345678123412341234123456789abc",
+            expanded_prompt=None,
+            model_files=["checkpoints/cloud.safetensors"],
+        )
+        prompt["4"] = node("CheckpointLoaderSimple", ckpt_name="cloud.safetensors")
+        prompt["5"] = node("EmptyLatentImage", **latent)
+        prompt["6"] = node("CLIPTextEncode", text="kite", clip=["4", 1])
+        prompt["7"] = node("CLIPTextEncode", text="", clip=["4", 1])
+        prompt["8"] = node("VAEDecode", samples=["3", 0], vae=["4", 2])
+        del prompt["10"], prompt["11"]
+    links: list[list[Any]] = []
+    nodes: list[dict[str, Any]] = []
+    for key, step in prompt.items():
+        sockets: list[dict[str, Any]] = []
+        widgets: list[Any] = []
+        for name, value in step["inputs"].items():
+            if isinstance(value, list):
+                assert isinstance(value[0], str)
+                link = len(links) + 1
+                kind = {
+                    "model": "MODEL",
+                    "clip": "CLIP",
+                    "vae": "VAE",
+                    "images": "IMAGE",
+                    "samples": "LATENT",
+                    "latent_image": "LATENT",
+                }.get(name, "CONDITIONING")
+                links.append(
+                    [link, int(value[0]), value[1], int(key), len(sockets), kind]
+                )
+                sockets.append(dict(name=name, type=kind, link=link))
+            else:
+                widgets.append(value)
+                if name == "seed":
+                    widgets.append("fixed")
+        nodes.append(
+            dict(
+                id=int(key),
+                type=step["class_type"],
+                inputs=sockets,
+                widgets_values=widgets,
+                pos=[0, 0],
+                size=[50, 50],
+                flags={},
+                order=0,
+                mode=0,
+                properties={},
+            )
+        )
+    return dict(
+        version=0.4,
+        last_node_id=11,
+        last_link_id=len(links),
+        links=links,
+        nodes=nodes,
+        extra=dict(generation=generation),
+    )
+
+
+def legacy_catalog() -> dict[str, Any]:
+    catalog: dict[str, Any] = {}
+
+    def add(kind: str, outputs: list[str], **fields: Any) -> None:
+        required = {key: [v] if isinstance(v, str) else v for key, v in fields.items()}
+        catalog[kind] = dict(
+            name=kind,
+            input=dict(required=required),
+            input_order=dict(required=list(required)),
+            output=outputs,
+            output_name=outputs,
+            output_is_list=[False] * len(outputs),
+            output_node=not outputs,
+            python_module="nodes",
+        )
+
+    add(
+        "KSampler",
+        ["LATENT"],
+        model="MODEL",
+        seed=["INT", {"control_after_generate": True}],
+        steps="INT",
+        cfg="FLOAT",
+        sampler_name=[["euler"]],
+        scheduler=[["simple"]],
+        positive="CONDITIONING",
+        negative="CONDITIONING",
+        latent_image="LATENT",
+        denoise="FLOAT",
+    )
+    add(
+        "EmptyFlux2LatentImage", ["LATENT"], width="INT", height="INT", batch_size="INT"
+    )
+    add("EmptyLatentImage", ["LATENT"], width="INT", height="INT", batch_size="INT")
+    add(
+        "CheckpointLoaderSimple",
+        ["MODEL", "CLIP", "VAE"],
+        ckpt_name=[["cloud.safetensors"]],
+    )
+    add("CLIPTextEncode", ["CONDITIONING"], text="STRING", clip="CLIP")
+    add(
+        "UNETLoader",
+        ["MODEL"],
+        unet_name=[["sky.safetensors"]],
+        weight_dtype=[["default"]],
+    )
+    add(
+        "CLIPLoader",
+        ["CLIP"],
+        clip_name=[["words.safetensors"]],
+        type=[["flux"]],
+        device=[["default"]],
+    )
+    add("VAELoader", ["VAE"], vae_name=[["color.safetensors"]])
+    add("VAEDecode", ["IMAGE"], samples="LATENT", vae="VAE")
+    add("SaveImage", [], images="IMAGE", filename_prefix="STRING")
+    return catalog
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_upgrade(
+    checkpoint: bool,
+    tmp_path: Path,
+    server: Server,
+    expected_prompt: Document,
+    workflow_posts: list[bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    client, script = server
+    root = tmp_path / "nested"
+    root.mkdir()
+    graph = legacy_graph(checkpoint=checkpoint)
+    g = graph["extra"]["generation"]
+    expected_prompt.clear()
+    expected_prompt.update(g["api_prompt"])
+    png = image_bytes("PNG", (512, 512))
+    first = root / "first.png"
+    first.write_bytes(png)
+    third = root / "third.png"
+    for i, path in [(0, first), (2, third)]:
+        g["batch_index"] = i
+        path.with_suffix(".json").write_text(json.dumps(graph) + "\n")
+    before = {p: p.read_bytes() for p in root.iterdir()}
+    assert not discover(tmp_path)
+    args = ["steersman", str(tmp_path), "--upgrade"]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    token = capsys.readouterr().out.split()[-1]
+    assert {p: p.read_bytes() for p in root.iterdir()} == before
+    monkeypatch.setattr(sys, "argv", args + ["--apply", token])
+    main()
+    assert first.read_bytes() == png and not third.exists()
+    for p in (first, third):
+        assert p.with_suffix(".json.bak").read_bytes() == before[p.with_suffix(".json")]
+    index = discover(tmp_path, mode="gc")
+    result = index[first].companion.extra.steersman_result
+    assert result and result.sha256 == hashlib.sha256(png).hexdigest()
+    assert index[third].companion.extra.steersman_result is None
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    assert "0 companions" in capsys.readouterr().out
+    info = (INFO, 200, json.dumps(legacy_catalog()).encode())
+    script.extend(
+        [
+            info,
+            info,
+            (
+                "POST /comfy/userdata/workflows%2Ftest.json?overwrite=false",
+                200,
+                b'"workflows/test.json"',
+            ),
+            info,
+            *(
+                [("GET /comfy/models/checkpoints", 200, b'["cloud.safetensors"]')]
+                if checkpoint
+                else [
+                    ("GET /comfy/models/text_encoders", 200, b'["words.safetensors"]'),
+                    ("GET /comfy/models/diffusion_models", 200, b'["sky.safetensors"]'),
+                ]
+            ),
+            POST,
+            (
+                HISTORY,
+                200,
+                history("output", "output", "output").replace(
+                    b"same.png", b"other.png", 2
+                ),
+            ),
+            view("output", png),
+        ]
+    )
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+            headers={"Origin": origin},
+        ) as app:
+            a, b = (await app.get("/api/project")).json()["images"]
+            assert b["batch"].endswith("3 of 3") and a["seed"] == "42"
+            app.headers["X-Steersman"] = "metadata"
+            assert (
+                await app.post(
+                    "/api/metadata/" + a["source"],
+                    json=dict(revision=a["revision"], tags=["kite"], favorite=True),
+                )
+            ).status_code == 200
+            form = await app.get("/api/form", params={"path": a["source"]})
+            assert form.status_code == 200, form.text
+            copied = form.json()
+            values = {f["key"]: f["value"] for f in copied["fields"]}
+            if checkpoint:
+                assert values["positive"] == "kite" and g["batch_id"] in b["batch"]
+            else:
+                assert values["expanded_prompt"] == g["expanded_prompt"]
+            values["seed"] = "43"
+            app.headers["X-Steersman"] = "save"
+            saved = await app.post(
+                "/api/save",
+                json=dict(
+                    path=a["source"],
+                    revision=copied["revision"],
+                    values=values,
+                    name="test",
+                ),
+            )
+            assert saved.status_code == 200, saved.text
+            assert "generation" not in json.loads(workflow_posts[0])["extra"]
+            assert json.loads(workflow_posts[0])["nodes"][0]["widgets_values"][0] == 43
+            app.headers["X-Steersman"] = "replay"
+            assert (await app.post(b["replay"])).status_code == 200
+
+    asyncio.run(check())
+    assert third.read_bytes() == png and first.read_bytes() == png
+
+
+def test_upgrade_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    graph = legacy_graph()
+    raw = json.dumps(graph).encode()
+    (tmp_path / "subgraphs.json").write_text(json.dumps(dict(graph, definitions={})))
+    for name in ["blocked", "linked", "damaged", "valid", "ambiguous"]:
+        (tmp_path / f"{name}.json").write_bytes(raw)
+    (tmp_path / "ambiguous.PNG").write_bytes(image_bytes("PNG", (512, 512)))
+    for key, value in [
+        ("widgets_values_form", ["seed"]),
+        ("properties", {"Node name for S&R": "SaveImage"}),
+    ]:
+        altered = legacy_graph()
+        altered["nodes"][0][key] = value
+        (tmp_path / f"{key}.json").write_text(json.dumps(altered))
+    altered = legacy_graph()
+    altered["nodes"][0]["inputs"][0]["widget"] = {"name": "model"}
+    (tmp_path / "widget.json").write_text(json.dumps(altered))
+    altered = legacy_graph()
+    altered["extra"]["generation"]["api_prompt"]["3"]["_meta"] = {
+        "private": "private-value"
+    }
+    (tmp_path / "extension.json").write_text(json.dumps(altered))
+    (tmp_path / "blocked.json.bak").write_bytes(b"keep")
+    (tmp_path / "linked.png").symlink_to(tmp_path / "missing.png")
+    (tmp_path / "alias.json").symlink_to(tmp_path / "valid.json")
+    (tmp_path / "damaged.png").write_bytes(b"bad")
+    (tmp_path / "other.json").write_text("{}")
+    (tmp_path / "broken.json").write_text('{"unclosed"')
+    graph["extra"]["generation"]["expanded_prompt"] = "private-value"
+    (tmp_path / "conflict.json").write_text(json.dumps(graph))
+    for name in [".steersman-previews", ".steersman-trash"]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "hidden.json").write_bytes(raw)
+    args = ["steersman", str(tmp_path), "--upgrade"]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    report = capsys.readouterr().out
+    assert "1 companion selected" in report and "private-value" not in report
+    token = report.split()[-1]
+    target = tmp_path / "valid.json"
+    target.write_bytes(raw + b" ")
+    monkeypatch.setattr(sys, "argv", args + ["--apply", token])
+    with pytest.raises(SystemExit):
+        main()
+    assert (
+        target.read_bytes() == raw + b" " and not (tmp_path / "valid.json.bak").exists()
+    )
+    assert (tmp_path / "blocked.json.bak").read_bytes() == b"keep"
+
+
+def test_upgrade_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = json.dumps(legacy_graph()).encode()
+    for name in ["a.json", "b.json"]:
+        (tmp_path / name).write_bytes(raw)
+    upgrade(tmp_path, None)
+    token = capsys.readouterr().out.split()[-1]
+    replace = os.replace
+
+    def fail(src: str, dst: str, **kwargs: Any) -> None:
+        if dst == "b.json":
+            raise OSError
+        replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(ValueError, match="Stopped"):
+        upgrade(tmp_path, token)
+    parse_companion((tmp_path / "a.json").read_bytes())
+    assert (tmp_path / "b.json").read_bytes() == raw
+    assert all(
+        (tmp_path / name).read_bytes() == raw for name in ["a.json.bak", "b.json.bak"]
+    )
+    assert not list(tmp_path.glob("*.tmp"))
+    upgrade(tmp_path, None)
+    assert "0 companions" in capsys.readouterr().out
