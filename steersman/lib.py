@@ -14,6 +14,7 @@ from functools import partial
 from pathlib import Path
 from tempfile import NamedTemporaryFile
 from threading import Lock
+from typing import Literal
 
 import httpx
 from fastapi import FastAPI, HTTPException, Request, Response
@@ -46,7 +47,7 @@ from steersman.generation import (
     Export,
     ReplayMismatch,
     Source,
-    replay_image,
+    replay_output,
     resolve,
     save_batch,
     text_previews,
@@ -54,7 +55,7 @@ from steersman.generation import (
 )
 from steersman.model_files import ModelError, preflight
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
-from steersman.replay import Approval, authorized_image, plan, read_image
+from steersman.replay import Approval, authorized_source, plan, read_source
 
 STATIC = Path(__file__).with_name("static")
 
@@ -68,7 +69,7 @@ class Metadata(BaseModel):
 
 class GalleryImage(Metadata):
     name: str
-    kind: str
+    kind: Literal["text", "media"]
     dependencies: list[str]
     original: str | None
     preview: str | None
@@ -505,6 +506,29 @@ def create_app(
                 502, "Check the ComfyUI address and connection."
             ) from None
 
+    @app.get("/api/compatible")
+    def compatible(kind: str) -> dict[str, list[str] | None]:
+        paths = workflows()
+        try:
+            catalog = client.object_info()
+        except (httpx.HTTPError, ValueError):
+            raise HTTPException(502, "Check the ComfyUI connection.") from None
+        choices: dict[str, list[str] | None] = {}
+        for path in paths:
+            try:
+                workflow, exported, _ = _prepare(
+                    catalog, path, client.workflow(path), None
+                )
+                choices[path] = [
+                    field.key
+                    for field in workflow.fields
+                    if field.kind == kind
+                    and (kind == "media" or field.key in exported.text_fields)
+                ]
+            except (httpx.HTTPError, ValueError, OverflowError, RecursionError):
+                choices[path] = None
+        return choices
+
     def match_saved(catalog: Document, version: bytes, signature: bytes) -> str | None:
         candidates = index
         export = partial(export_with_catalog, catalog)
@@ -689,7 +713,7 @@ def create_app(
         prompt = record.extra.steersman_output.model_dump()["prompt"]
         with submit(prompt, replay=True) as submission:
             identity = record.extra.steersman_result
-            data = replay_image(submission, record.extra.steersman_output, identity)
+            data = replay_output(submission, record.extra.steersman_output, identity)
             _check_target(directory, path, digest)
             try:
                 # Use the same umask as Generate. Publish only after close, without replacement.
@@ -760,18 +784,20 @@ def create_app(
                 for step in steps.values():
                     for approval in step.inputs.values():
                         if not approval.restore:
-                            authorized_image(approval, accepted)
+                            authorized_source(approval, accepted)
             for path, step in steps.items():
                 output = step.record.extra.steersman_output
                 selected = {
-                    node: authorized_image(a, accepted)
+                    node: authorized_source(a, accepted)
                     for node, a in step.inputs.items()
                 }
-                check_models(output, replay=True)
                 for key, source in selected.items():
                     node, name = step.targets[key]
-                    if step.inputs[key].text:
+                    if node in output.prompt:
                         output.prompt[node].inputs[name] = source.name
+                check_models(output, replay=True)
+                for key, source in selected.items():
+                    if step.inputs[key].text:
                         continue
                     try:
                         client.upload_image(source.name, source.data)
@@ -780,7 +806,6 @@ def create_app(
                             502,
                             f"Could not confirm upload of {step.inputs[key].path}. Check ComfyUI inputs and connection.",
                         ) from None
-                    output.prompt[node].inputs["image"] = source.name
                 try:
                     restored = restore(path, gallery[path], step.record)
                 except HTTPException as error:
@@ -856,7 +881,7 @@ def create_app(
                 if not target.original:
                     raise HTTPException(409, "Replay the missing original first.")
                 _read_companion(directory, target.path, bytes.fromhex(item.revision))
-                source = read_image(
+                source = read_source(
                     target.path, text=item.kind == "text", expected=target.original
                 )
                 if item.kind == "text":
@@ -872,10 +897,7 @@ def create_app(
             resolved, output = edited(job)
             form = read_form(resolved.workflow)
             media = {f.key for f in media_fields(form)}
-            text_fields = (
-                {f.key for f in form.fields if f.kind == "text"} if form else set()
-            )
-            if project_text.keys() - text_fields:
+            if project_text.keys() - resolved.text_fields:
                 raise HTTPException(422, "Choose a text field.")
             for key, path in originals.items():
                 source_paths[key] = os.path.relpath(path, directory / output.batch_id)

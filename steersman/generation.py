@@ -416,12 +416,13 @@ class ReplayMismatch(ValueError):
     pass
 
 
-def replay_image(
+def replay_output(
     submission: Submission, output: Output, identity: ResultIdentity | None
 ) -> bytes:
     is_text = output.original_suffix.lower() == ".txt"
     files = _results(
-        _completed(submission, 600), text_previews(output, None) if is_text else {}
+        _completed(submission, 600),
+        text_previews(output, {"PreviewAny"}) if is_text else {},
     )
     if len(files) != output.batch_size:
         raise ReplayMismatch(

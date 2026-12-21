@@ -24,7 +24,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
 
-  type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'number' | 'boolean', value: string, file?: File, item?: GalleryImage }
+  type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'number' | 'boolean', value: string, picker?: HTMLInputElement, item?: GalleryImage }
   type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
   let { images, busy = $bindable(), onPending, onSaved, replaying }: { images: GalleryImage[], busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
@@ -54,7 +54,7 @@
     void load(item.source, item.name)
   }
 
-  let choices = $state<Workflow[]>([])
+  let choices = $state<{path: string, key: string}[]>([])
   let using = $state<GalleryImage>()
   let text = ''
   let skipped = $state(0)
@@ -73,17 +73,13 @@
       if (item.kind === 'text') {
         const response = await fetch(item.original)
         if (!response.ok) throw new Error()
-        text = await response.text()
+        text = new TextDecoder('utf-8', {ignoreBOM: true}).decode(await response.arrayBuffer())
       }
-      paths = await request<string[]>('/api/workflows')
-      for (const path of paths) {
-        try {
-          const candidate = workflow?.path === path ? workflow : await request<Workflow>('/api/form?path=' + encodeURIComponent(path))
-          if (candidate.fields.some(f => f.kind === item.kind)) choices.push(candidate)
-        } catch {
-          skipped++
-          error = ''
-        }
+      const fields = await request<Record<string, string[] | null>>('/api/compatible?kind=' + item.kind)
+      paths = Object.keys(fields)
+      for (const [path, keys] of Object.entries(fields)) {
+        if (!keys) skipped++
+        else for (const key of keys) choices.push({path, key})
       }
     } catch {
       error ||= 'Could not load source or workflows. Refresh and try again.'
@@ -93,11 +89,14 @@
     }
   }
 
-  function choose(candidate: Workflow, field: Field, item: GalleryImage) {
-    workflow = candidate
-    selected = candidate.path
-    copied = ''
-    field.file = undefined
+  async function choose(path: string, key: string, item: GalleryImage) {
+    if (!workflow || selected !== path) await load(path)
+    const field = workflow?.fields.find(f => f.key === key && f.kind === item.kind)
+    if (!field) {
+      error ||= 'Workflow changed. Choose the input again.'
+      return
+    }
+    if (field.picker) field.picker.value = ''
     field.item = item
     if (item.kind === 'text') field.value = text
     using = undefined
@@ -179,11 +178,12 @@
     try {
       for (const field of workflow.fields) {
         if (field.item || field.kind !== 'media') continue
-        if (!field.file) {
+        const file = field.picker?.files?.[0]
+        if (!file) {
           error = 'Choose a local image for ' + field.key
           return
         }
-        const bytes = await field.file.arrayBuffer()
+        const bytes = await file.arrayBuffer()
         const expected = workflow.sources[field.key]?.sha256
         if (expected) {
           const digest = await crypto.subtle.digest('SHA-256', bytes)
@@ -206,12 +206,12 @@
     }
     const size = Number(workflow.batch_key === null ? workflow.batch_size : values[workflow.batch_key])
     const count = Number.isInteger(size) && size > 0 && size <= 32 ? size : 1
-    pending = count === 1 ? 'Generating…' : `Generating ${count} images…`
+    pending = count === 1 ? 'Generating…' : `Generating ${count} items…`
     onPending(count)
     try {
       const results = await post<GalleryImage[]>(action, workflow, values, Object.fromEntries(uploads))
       onSaved(results)
-      saved = results.length === 1 ? 'Saved 1 image' : `Saved ${results.length} images`
+      saved = results.length === 1 ? 'Saved 1 item' : `Saved ${results.length} items`
     } catch {
       error ||= 'Connection lost. Check ComfyUI history and reload the gallery for saved results before submitting again.'
     } finally {
@@ -227,15 +227,14 @@
   {#if using}
     {@const item = using}
     <strong>Use {item.name} as input</strong>
-    {#each choices as candidate}
-      {#each candidate.fields.filter(f => f.kind === item.kind) as field}
-        <button class="choice" onclick={() => choose(candidate, field, item)}>{candidate.path} → {field.key}</button>
-      {/each}
+    {#each choices as {path, key}}
+      <button class="choice" onclick={() => choose(path, key, item)}>{path} → {key}</button>
     {/each}
     {#if !pending && !choices.length}<p>No compatible workflow fields found.</p>{/if}
     {#if skipped}<p>Couldn’t load {skipped} workflows. Check their forms and installed nodes.</p>{/if}
     <button onclick={() => using = undefined}>Cancel</button>
-  {:else}
+  {/if}
+  <div hidden={!!using} class="controls">
   <div class="picker">
     <label>Workflow
       <select value={selected} onchange={event => load(event.currentTarget.value)}>
@@ -259,7 +258,7 @@
           {#if workflow.sources[field.key]?.path}
             <small>Recorded source path<br />{workflow.sources[field.key].path}</small>
           {/if}
-          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" onchange={event => { field.file = event.currentTarget.files?.[0]; field.item = undefined }} />
+          <input type="file" accept="image/png,image/jpeg,image/webp,image/gif" bind:this={field.picker} onchange={() => field.item = undefined} />
           <small>{field.item ? 'Choose a file to replace the project input.' : 'Generate uploads this image to ComfyUI and saves a copy with the batch.'}</small>
         {:else if field.kind === 'boolean'}
           <select bind:value={field.value}>
@@ -289,7 +288,7 @@
   {:else if !paths.length && !pending && !error}
     <p>No workflows found. Save one in ComfyUI and refresh.</p>
   {/if}
-  {/if}
+  </div>
 </fieldset>
 {#if error && !loadingError}<p role="alert">{error}</p>{/if}
 <div role="status">{pending || saved}</div>
@@ -302,7 +301,7 @@
   fieldset { min-width: 0; border: 0; padding: 0; margin: 0 }
   label { color: #c8d1da; font-size: .86rem; display: grid; gap: .35rem; min-width: 0 }
   .picker { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: .5rem }
-  fieldset > * { margin-bottom: 1rem }
+  fieldset > *, .controls > * { margin-bottom: 1rem }
   input, textarea, select { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; font-size: .95rem; color: inherit; background: #191c20; border: 1px solid #555e67; padding: .6rem; border-radius: .4rem }
   small { overflow-wrap: anywhere }
   textarea { resize: vertical }

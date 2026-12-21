@@ -62,7 +62,14 @@ def plan(
                     if field.key not in output.sources:
                         continue
                     node = str(field.node_id)
-                    prompt = output.prompt[node]
+                    if (
+                        node not in output.prompt
+                        and output.text_capture
+                        and node in output.text_capture.generated_text
+                    ):
+                        prompt = output.text_capture.submitted_prompt[node]
+                    else:
+                        prompt = output.prompt[node]
                     if (
                         field.kind not in ("media", "text")
                         or (field.kind == "media" and prompt.class_type != "LoadImage")
@@ -125,7 +132,7 @@ def open_parent(path: Path) -> Generator[int]:
         yield parent
 
 
-def read_image(
+def read_source(
     path: Path, *, text: bool = False, expected: os.stat_result | None = None
 ) -> Source:
     # Anchor each component to an open directory so a symlink swap cannot redirect a read.
@@ -153,8 +160,8 @@ def read_image(
         ) from None
 
 
-def authorized_image(approval: Approval, accepted: set[Approval]) -> Source:
-    source = read_image(Path(approval.path), text=approval.text)
+def authorized_source(approval: Approval, accepted: set[Approval]) -> Source:
+    source = read_source(Path(approval.path), text=approval.text)
     if source.sha256 != approval.expected:
         override = approval.model_copy(update=dict(actual=source.sha256, restore=False))
         if override not in accepted:

@@ -2184,6 +2184,18 @@ def test_generated_caption(
                 assert target.read_bytes() == caption.encode()
             return
         first, target = results
+        # A project text input may feed a generator removed from the frozen prompt.
+        source = tmp_path / "idea.txt"
+        source.write_bytes(b"winter")
+        metadata = target.with_suffix(".json")
+        record = json.loads(metadata.read_bytes())
+        record["extra"]["steersman_output"]["sources"] = {
+            "idea": dict(
+                path="../idea.txt",
+                sha256=hashlib.sha256(source.read_bytes()).hexdigest(),
+            )
+        }
+        metadata.write_text(json.dumps(record))
         for path in (first, target):
             output = parse_companion(
                 path.with_suffix(".json").read_bytes()
@@ -2202,7 +2214,12 @@ def test_generated_caption(
             headers={"Origin": origin},
         ) as app:
             _, item = (await app.get("/api/project")).json()["images"]
-            replay = await app.post(item["replay"], headers={"X-Steersman": "replay"})
+            headers = {"X-Steersman": "replay"}
+            review = await app.post(item["replay"], headers=headers)
+            assert review.status_code == 428
+            replay = await app.post(
+                item["replay"], headers=headers, json=review.json()["detail"]
+            )
             assert replay.status_code == 200, replay.text
             assert (
                 target.read_bytes() == png

@@ -27,6 +27,7 @@ class Export:
     models: list[ModelReference]
     versions: dict[str, str]
     sinks: set[str] | None = None
+    text_fields: frozenset[str] = frozenset()
 
 
 class _InvalidWorkflow(ValueError):
@@ -253,6 +254,7 @@ def export_with_catalog(
             raise _InvalidWorkflow("Unreadable saved widget order. Re-save in ComfyUI.")
         slots = {s["address"]: s for s in schema["slots"] if "linked_from" not in s}
         changes: Document = {}
+        text_fields: set[str] = set()
         kinds = {
             "INT": "integer",
             "FLOAT": "number",
@@ -267,6 +269,8 @@ def export_with_catalog(
                 raise _InvalidWorkflow(
                     "Check the form target and kind against editable ComfyUI widgets."
                 )
+            if slot["type"] == "STRING":
+                text_fields.add(field.key)
             if field.key in overrides:
                 changes[address] = overrides[field.key]
         # A selector rebuilds its dependent widgets. Its address prefixes theirs.
@@ -298,7 +302,12 @@ def export_with_catalog(
         if frontend:
             versions["frontend"] = frontend
         return Export(
-            edited, prompt, _models(edited, prompt), versions, output_classes(raw)
+            edited,
+            prompt,
+            _models(edited, prompt),
+            versions,
+            output_classes(raw),
+            frozenset(text_fields),
         )
     except _InvalidWorkflow:
         raise
