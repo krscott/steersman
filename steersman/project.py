@@ -14,10 +14,9 @@ from PIL import Image, ImageOps
 from PIL.PngImagePlugin import PngInfo
 
 from steersman.companion import Companion, Output, decode_json, validate_companion
-from steersman.legacy import LegacyWorkflow, gallery_companion
 
 _LOG = logging.getLogger(__name__)
-_CACHE = ".steersman-previews"
+PREVIEW_CACHE = ".steersman-previews"
 TRASH = ".steersman-trash"
 _SIZE = 512
 IMAGE_SUFFIXES = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
@@ -64,7 +63,7 @@ def _preview(
 ) -> tuple[Path, stat_result] | None:
     if original.suffix.lower() not in IMAGE_SUFFIXES:
         return None
-    cache = root / _CACHE
+    cache = root / PREVIEW_CACHE
     identity = json.dumps(
         [str(original.relative_to(root)), output.batch_id, output.batch_index]
     )
@@ -149,9 +148,10 @@ def discover(
             raise error
         _LOG.warning("%s", error)
 
-    reserved = {_CACHE, TRASH}
+    reserved = {PREVIEW_CACHE, TRASH}
     if reserved.intersection(start.parts):
         raise ValueError("Choose a project outside Trash and preview directories")
+    warned = False
     for directory, dirs, files in start.walk(on_error=on_error):
         dirs[:] = [name for name in dirs if name not in reserved]
         for name in files:
@@ -164,16 +164,27 @@ def discover(
                         raise ValueError("Expected regular JSON")
                     continue
                 data = path.read_bytes()
+                obj = decode_json(data, reject_duplicates=read_only)
+                if not read_only and not warned and isinstance(obj, dict):
+                    extra = obj.get("extra")
+                    if isinstance(extra, dict) and "steersman_output" not in extra:
+                        generation = extra.get("generation")
+                        if (
+                            isinstance(generation, dict)
+                            and generation.get("schema_version") == 1
+                            and "api_prompt" in generation
+                        ):
+                            _LOG.warning(
+                                "Possible legacy outputs skipped. Run steersman PROJECT --upgrade to preview conversion."
+                            )
+                            warned = True
                 if read_only:
-                    obj = decode_json(data, reject_duplicates=True)
                     match obj:
                         case {"extra": {"steersman_output": _}}:
                             pass
                         case _:
                             continue
-                    record = validate_companion(obj)
-                else:
-                    record = gallery_companion(data)
+                record = validate_companion(obj)
             except (OSError, ValueError, RecursionError, OverflowError) as error:
                 if read_only and isinstance(error, OSError):
                     raise
@@ -188,23 +199,10 @@ def discover(
             try:
                 source = _stat(original)
                 if source and not stat.S_ISREG(source.st_mode):
-                    if isinstance(record, LegacyWorkflow):
-                        continue
                     source = None
-                if source and isinstance(record, LegacyWorkflow):
-                    with Image.open(original, formats=["PNG"]) as png:
-                        if png.size != record.dimensions:
-                            continue
-            except (
-                OSError,
-                ValueError,
-                SyntaxError,
-                Image.DecompressionBombError,
-            ) as error:
+            except OSError as error:
                 if read_only:
                     raise
-                if isinstance(record, LegacyWorkflow):
-                    continue
                 _LOG.warning("Cannot inspect %s: %s", original, error)
                 source = None
             index[original] = Entry(

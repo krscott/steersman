@@ -95,7 +95,6 @@
   let deleting = $state(false)
   let confirmation = $state<HTMLDialogElement>()
   const selection = $derived(new Set(selected))
-  const legacySelected = $derived(selected.some(item => item.legacy))
   const hidden = $derived(selected.length - visible.filter(item => selection.has(item)).length)
 
   const detail = $derived(selected.length === 1 && !hidden ? selected[0] : undefined)
@@ -171,7 +170,7 @@
   }
 
   async function remove(items: GalleryImage[], approval?: Deletion) {
-    if (locked || !items.length || items.some(item => item.legacy)) return
+    if (locked || !items.length) return
     deleting = true
     noticeText = ''
     try {
@@ -467,9 +466,9 @@
         if (selecting) clearSelection()
         else selecting = true
       }}>{selecting ? 'Cancel selection' : 'Select'}</button>
-      <span role="status">{selected.length} selected · {hidden} hidden{legacySelected ? " · Deselect legacy outputs to delete" : ""}</span>
+      <span role="status">{selected.length} selected · {hidden} hidden</span>
       <button disabled={deleting || !detail} onclick={() => detail && show(visible.indexOf(detail))}>Open</button>
-      <button class="danger" aria-disabled={locked || !selected.length || legacySelected} onclick={() => remove(selected)}>Delete</button>
+      <button class="danger" aria-disabled={locked || !selected.length} onclick={() => remove(selected)}>Delete</button>
       <button bind:this={trashButton} disabled={deleting} onclick={() => {
         trashError = ''
         trashView?.showModal()
@@ -561,11 +560,7 @@
           <Picture {...item} />
           {#if selection.has(item)}<span class="check" aria-hidden="true">✓</span>{/if}
           <strong title={item.name}><bdi>{item.name.slice(0, split)}</bdi><bdi>{item.name.slice(split)}</bdi></strong>
-          {#if item.legacy && selection.has(item)}
-            <span class="marker">Legacy</span>
-          {:else if item.favorite}
-            <span class="marker" role="img" aria-label="Favorite">★</span>
-          {/if}
+          {#if item.favorite}<span class="star" role="img" aria-label="Favorite">★</span>{/if}
           {#if status}
             <span class="badge">
               <svg aria-hidden="true" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
@@ -589,7 +584,7 @@
             <button aria-label="Previous" aria-disabled={index === 0} onclick={() => select(index - 1)}>←</button>
             <small aria-live="polite">{index + 1} / {browsing.length}</small>
             <button aria-label="Next" aria-disabled={index === browsing.length - 1} onclick={() => select(index + 1)}>→</button>
-            <button class="danger" aria-disabled={locked || browsing[index].legacy}
+            <button class="danger" aria-disabled={locked}
               onclick={() => remove([browsing[index]])}>Delete</button>
             <button disabled={deleting} onclick={() => viewer?.close()}>Close</button>
             <small class="filename" aria-live="polite">{browsing[index].name}</small>
@@ -614,16 +609,11 @@
           {@const item = detail}
           <section tabindex="-1">
             <h2>{item.name}</h2>
-            {#if item.legacy}
-              <p>Legacy output. Editing, copying to Generator and deletion are unavailable.</p>
-            {:else}
-              <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
-            {/if}
+            <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
               <p>Replay runs whole batches to restore this image and missing source originals. Results may differ. Only replay trusted companions.</p>
-              {#if item.legacy}<p>The original file contents cannot be verified.</p>
-              {:else if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
+              {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
               {#if review?.item === item}
                 {@const request = review}
                 {@const changed = request.pending.some(input => input.actual)}
@@ -653,7 +643,6 @@
             {:else if item.changed}
               <span role="status">Restored file differs from the first result. Metadata alone can change the file.</span>
             {/if}
-            {#if !item.legacy}
             <div class="organize">
               <button bind:this={favoriteButton} aria-pressed={item.favorite} aria-disabled={locked}
                 onclick={() => save(item, !item.favorite, item.tags)}>★ Favorite</button>
@@ -671,7 +660,6 @@
               {/each}
               <small role="status">{saving ? 'Saving…' : locked ? 'Editing available after generation or replay.' : ''}</small>
             </div>
-            {/if}
             <dl>
               <dt>Batch</dt><dd>{item.batch}</dd>
               {#if item.seed !== null}<dt>Seed</dt><dd>{item.seed}</dd>{/if}
@@ -725,7 +713,7 @@
   .mode { width: 10rem }
   .filters span { min-width: min(100%, 27ch); align-self: center; font-variant-numeric: tabular-nums }
   .check { position: absolute; bottom: 2.5rem; left: 1rem; background: #ffcf89; color: #101214; padding: .2rem .45rem; border-radius: 50%; pointer-events: none }
-  .marker { position: absolute; left: 1rem; top: 1rem; background: #101214; padding: .2rem .4rem; font-size: 1rem; border-radius: .35rem }
+  .star { position: absolute; left: 1rem; top: 1rem; background: #101214; padding: .2rem .4rem; font-size: 1rem; border-radius: .35rem }
   button[aria-pressed=true] { color: #ffcf89; box-shadow: inset 0 0 0 1px currentColor }
   .filters button:disabled, form button:disabled { cursor: default }
   .placeholder { padding: .65rem; border-radius: .5rem; background: #1e2529; color: #b3c8c5; font-size: .8rem }

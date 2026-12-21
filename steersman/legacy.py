@@ -1,38 +1,24 @@
-"""Read schema-1 generation records in memory for gallery display and Replay."""
+"""Convert the fixed schema-1 PNG workflows to native editable companions."""
 
+import json
 import uuid
+from typing import Any, cast
 
 # One overload of Field has an untyped default argument.
 from pydantic import Field  # pyright: ignore[reportUnknownVariableType]
 from pydantic import BaseModel, ConfigDict
 
 from steersman.companion import (
-    Companion,
     ModelReference,
     Object,
     Output,
     PromptNode,
+    ResultIdentity,
     Text,
     Workflow04,
-    decode_json,
-    validate_companion,
 )
-
-
-def _linked(inputs: Object, key: str, node: str, slot: int = 0) -> bool:
-    value = inputs.get(key)
-    return isinstance(value, list) and value == [node, slot] and type(value[1]) is int
-
-
-class LegacyWorkflow(Workflow04):
-    """An in-memory projection. Never write it back as a native companion."""
-
-    @property
-    def dimensions(self) -> tuple[int, int]:
-        inputs = self.extra.steersman_output.resolved_inputs
-        width, height = inputs["width"], inputs["height"]
-        assert isinstance(width, int) and isinstance(height, int)
-        return width, height
+from steersman.form import Form, FormField, read_form
+from steersman.generation import record_companion
 
 
 class _Request(BaseModel):
@@ -125,25 +111,6 @@ class _Generation(BaseModel):
         latent = prompt["5"].inputs
         if (
             _Sampling.model_validate(sampler).seed != request.seed
-            or not _linked(sampler, "model", "4")
-            or not _linked(sampler, "latent_image", "5")
-            or not _linked(sampler, "positive", "6")
-            or not _linked(sampler, "negative", "7")
-            or any(
-                not _linked(
-                    prompt[k].inputs,
-                    "clip",
-                    "10" if separate else "4",
-                    0 if separate else 1,
-                )
-                for k in ("6", "7")
-            )
-            or not _linked(
-                prompt["8"].inputs,
-                "vae",
-                "11" if separate else "4",
-                0 if separate else 2,
-            )
             or any(
                 type(latent.get(k)) is not int or latent[k] != v
                 for k, v in dict(
@@ -154,8 +121,6 @@ class _Generation(BaseModel):
             )
             or prompt["6"].inputs.get("text") != (caption or request.positive)
             or prompt["7"].inputs.get("text") != request.negative
-            or not _linked(prompt["8"].inputs, "samples", "3")
-            or not _linked(prompt["9"].inputs, "images", "8")
         ):
             raise ValueError("Legacy request disagrees with frozen prompt")
         return Output(
@@ -166,35 +131,125 @@ class _Generation(BaseModel):
             batch_size=request.batch_size,
             seed=request.seed,
             prompt=prompt,
-            resolved_inputs={**request.model_dump(), "expanded_prompt": caption},
+            resolved_inputs={},
             models=[ModelReference(name=name, sources=[]) for name in self.model_files],
             tags=[],
             favorite=False,
         )
 
 
-def gallery_companion(data: bytes) -> Companion:
-    obj = decode_json(data, reject_duplicates=True)
+# The schema-1 writer used positional widgets. The seed control isn't an API input.
+_WIDGETS = {
+    "KSampler": "seed control steps cfg sampler_name scheduler denoise",
+    "EmptyLatentImage": "width height batch_size",
+    "EmptyFlux2LatentImage": "width height batch_size",
+    "CLIPTextEncode": "text",
+    "CheckpointLoaderSimple": "ckpt_name",
+    "UNETLoader": "unet_name weight_dtype",
+    "CLIPLoader": "clip_name type device",
+    "VAELoader": "vae_name",
+    "VAEDecode": "",
+    "SaveImage": "filename_prefix",
+}
+
+
+def _check_graph(graph: dict[str, Any], output: Output) -> None:
+    links = {row[0]: row for row in graph["links"]}
+    nodes = {str(n["id"]): n for n in graph["nodes"]}
     if (
-        isinstance(obj, dict)
-        and isinstance(extra := obj.get("extra"), dict)
-        and "steersman_output" not in extra
-        and "generation" in extra
+        len(nodes) != len(graph["nodes"])
+        or nodes.keys() != output.prompt.keys()
+        or len(links) != len(graph["links"])
     ):
-        if "steersman_result" in extra:
-            raise ValueError("Ambiguous companion")
-        generation = _Generation.model_validate(extra["generation"])
-        submitted = extra["generation"]
-        assert isinstance(submitted, dict)
-        workflow = submitted.get("submitted_workflow", obj)
-        if not isinstance(workflow, dict):
-            raise ValueError("Invalid submitted workflow")
-        output = generation.output(workflow.get("id"))
-        extra["steersman_output"] = output.model_dump()
-        record = LegacyWorkflow.model_validate(obj)
-        if len(record.nodes) != len(output.prompt) or {
-            str(n.id): n.type for n in record.nodes
-        } != {k: n.class_type for k, n in output.prompt.items()}:
-            raise ValueError("Legacy workflow disagrees with frozen prompt")
-        return record
-    return validate_companion(obj)
+        raise ValueError
+    clip = ["10", 0] if "10" in nodes else ["4", 1]
+    edges = {
+        "3": {
+            "model": ["4", 0],
+            "positive": ["6", 0],
+            "negative": ["7", 0],
+            "latent_image": ["5", 0],
+        },
+        "6": {"clip": clip},
+        "7": {"clip": clip},
+        "8": {"samples": ["3", 0], "vae": ["11", 0] if "11" in nodes else ["4", 2]},
+        "9": {"images": ["8", 0]},
+    }
+    for key, node in nodes.items():
+        step = output.prompt[key]
+        if (
+            node["type"] != step.class_type
+            or node["mode"] != 0
+            or not isinstance(node.get("widgets_values", []), list)
+        ):
+            raise ValueError
+        inputs = dict(
+            zip(
+                _WIDGETS[step.class_type].split(),
+                node.get("widgets_values", []),
+                strict=True,
+            )
+        )
+        if inputs.pop("control", "fixed") != "fixed":
+            raise ValueError
+        if any(isinstance(v, (dict, list)) for v in inputs.values()):
+            raise ValueError
+        expected = edges.get(key, {})
+        sockets = node.get("inputs", [])
+        if [socket["name"] for socket in sockets] != list(expected):
+            raise ValueError
+        for index, socket in enumerate(sockets):
+            row = links.pop(socket["link"])
+            if (
+                row[3:5] != [node["id"], index]
+                or [str(row[1]), row[2]] != expected[socket["name"]]
+            ):
+                raise ValueError
+            inputs[socket["name"]] = [str(row[1]), row[2]]
+        if json.dumps(inputs, sort_keys=True) != json.dumps(
+            step.inputs, sort_keys=True
+        ):
+            raise ValueError
+    if links:
+        raise ValueError
+
+
+def convert(graph: Object, digest: str | None, size: tuple[int, int] | None) -> bytes:
+    extra = graph["extra"]
+    if not isinstance(extra, dict) or extra.keys() - {"generation", "ds"}:
+        raise ValueError
+    raw = extra.pop("generation")
+    if not isinstance(raw, dict):
+        raise ValueError
+    generation = _Generation.model_validate(raw)
+    submitted = raw.get("submitted_workflow", graph)
+    if not isinstance(submitted, dict):
+        raise ValueError
+    output = generation.output(submitted.get("id"))
+    request = generation.request
+    if size is not None and size != (request.width, request.height):
+        raise ValueError
+    positive = "expanded_prompt" if request.model == "flux3-klein" else "positive"
+    fields = [
+        FormField(key=positive, kind="text", node_id=6, input="text"),
+        FormField(key="negative", kind="text", node_id=7, input="text"),
+        FormField(key="seed", kind="integer", node_id=3, input="seed"),
+        *(
+            FormField(key=k, kind="integer", node_id=5, input=k)
+            for k in ("width", "height", "batch_size")
+        ),
+    ]
+    extra["steersman"] = Form(version=1, fields=fields).model_dump()
+    output.resolved_inputs = {
+        f.key: output.prompt[str(f.node_id)].inputs[f.input] for f in fields
+    }
+    identity = (
+        ResultIdentity(node="9", index=output.batch_index, sha256=digest)
+        if digest
+        else None
+    )
+    data = record_companion(graph, output, identity)
+    Workflow04.model_validate_json(data)
+    read_form(graph)
+    _check_graph(cast(dict[str, Any], graph), output)
+    return data

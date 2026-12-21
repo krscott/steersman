@@ -131,20 +131,28 @@ Python callers can pass `sources={"photo": Path("input.png")}` to
 relative to its directory (absolute across drives) and SHA-256 by field key
 in `extra.steersman_output.sources`. Replay resolves relative paths from each companion.
 
-## Legacy PNG outputs
+## Upgrade legacy PNG companions
 
-The gallery reads supported ComfyUI 0.4 workflows with schema 1 in
-`extra.generation` beside a same-stem `.png`. Keep the JSON even when the
-PNG is missing. Replay uses the frozen API prompt, including the exact FLUX
-caption, and restores only the recorded position from SaveImage node 9.
-Other batch members can be absent. There is no original checksum.
-Supported presets include SDXL Base, Animagine XL, RealVisXL, Anima
-Turbo and Aesthetic, and FLUX 3 Klein. The gallery skips JSON with duplicate
-keys, including native companions, because the recorded values are ambiguous.
+Stop the server and other writers. In a trusted project, preview the recursive
+conversion offline, then repeat with the token from that dry run.
 
-Steersman skips unsupported or inconsistent records. It leaves legacy JSON
-unchanged and disables tagging, favorites, copying to Generator, deletion
-and garbage collection for these outputs.
+```sh
+steersman ./project --upgrade
+steersman ./project --upgrade --apply TOKEN
+```
+
+This converts supported schema-1 `extra.generation` workflows to native
+companions, even for partial batches. The editable FLUX text is the frozen
+caption. The original request and submitted graph remain in the backup.
+Existing PNGs are validated and hashed, never rewritten. Missing originals
+have no checksum. No model pins are inferred.
+
+Each replacement leaves a byte-for-byte `name.json.bak` beside `name.json`.
+Keep backups private. An existing backup blocks conversion. After interruption,
+check the reported file and compare any backup with the unconverted JSON
+before moving the backup aside and repeating the dry run. Completed upgrades
+are skipped. To undo one, stop the server, move its native JSON aside and
+restore the verified backup to the original JSON name.
 
 ## Replay
 
@@ -168,7 +176,7 @@ Results can differ even with the same seed. Replay checks the batch size
 and image format. New companions also store the output node, zero-based
 position within that node and original file SHA-256 in `extra.steersman_result`.
 Replay rejects a changed position and reports differing bytes in the current
-session. Older native companions rely on batch order alone. Changes to unpinned models
+session. Older companions rely on batch order alone. Changes to unpinned models
 or untracked ComfyUI inputs under the same names cannot be detected directly.
 
 ## Garbage collection

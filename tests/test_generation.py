@@ -2,6 +2,8 @@ import asyncio
 import base64
 import hashlib
 import json
+import os
+import sys
 from functools import partial
 from io import BytesIO
 from pathlib import Path
@@ -12,6 +14,7 @@ import pytest
 from PIL import Image, UnidentifiedImageError
 from pydantic import JsonValue
 
+from steersman.__main__ import main
 from steersman.comfyui import ComfyUI, Document, ExecutionError
 from steersman.companion import ModelReference, parse_companion
 from steersman.exporter import export_with_catalog, export_workflow
@@ -20,6 +23,7 @@ from steersman.generation import Export, generate, resolve
 from steersman.lib import create_app
 from steersman.model_files import ModelError, preflight
 from steersman.project import discover
+from steersman.upgrade import upgrade
 
 type Server = tuple[ComfyUI, list[tuple[str, int, bytes]]]
 WORKFLOW = Path(__file__).parents[1] / "experiments/comfyui/workflow.json"
@@ -1633,7 +1637,7 @@ def test_missing_checkpoint_export(
         generate(tmp_path, client, "example.json")
 
 
-def legacy_graph() -> dict[str, Any]:
+def legacy_graph(*, checkpoint: bool = False) -> dict[str, Any]:
     caption = "  A blue kite\nabove a pier.  "
     latent = dict(width=512, height=512, batch_size=3)
 
@@ -1665,7 +1669,7 @@ def legacy_graph() -> dict[str, Any]:
         ),
         "11": node("VAELoader", vae_name="color.safetensors"),
     }
-    generation = dict(
+    generation: dict[str, Any] = dict(
         schema_version=1,
         request=dict(
             model="flux3-klein", positive="kite", negative="", seed=42, **latent
@@ -1682,15 +1686,50 @@ def legacy_graph() -> dict[str, Any]:
         submitted_api_prompt={"13": node("TextGenerate", prompt="kite")},
         submitted_workflow={"id": "synthetic-workflow"},
     )
-    return dict(
-        version=0.4,
-        last_node_id=11,
-        last_link_id=0,
-        links=[],
-        nodes=[
+    if checkpoint:
+        generation["request"]["model"] = "sdxl-base"
+        generation.update(
+            batch_id="12345678123412341234123456789abc",
+            expanded_prompt=None,
+            model_files=["checkpoints/cloud.safetensors"],
+        )
+        prompt["4"] = node("CheckpointLoaderSimple", ckpt_name="cloud.safetensors")
+        prompt["5"] = node("EmptyLatentImage", **latent)
+        prompt["6"] = node("CLIPTextEncode", text="kite", clip=["4", 1])
+        prompt["7"] = node("CLIPTextEncode", text="", clip=["4", 1])
+        prompt["8"] = node("VAEDecode", samples=["3", 0], vae=["4", 2])
+        del prompt["10"], prompt["11"]
+    links: list[list[Any]] = []
+    nodes: list[dict[str, Any]] = []
+    for key, step in prompt.items():
+        sockets: list[dict[str, Any]] = []
+        widgets: list[Any] = []
+        for name, value in step["inputs"].items():
+            if isinstance(value, list):
+                assert isinstance(value[0], str)
+                link = len(links) + 1
+                kind = {
+                    "model": "MODEL",
+                    "clip": "CLIP",
+                    "vae": "VAE",
+                    "images": "IMAGE",
+                    "samples": "LATENT",
+                    "latent_image": "LATENT",
+                }.get(name, "CONDITIONING")
+                links.append(
+                    [link, int(value[0]), value[1], int(key), len(sockets), kind]
+                )
+                sockets.append(dict(name=name, type=kind, link=link))
+            else:
+                widgets.append(value)
+                if name == "seed":
+                    widgets.append("fixed")
+        nodes.append(
             dict(
-                id=int(k),
-                type=v["class_type"],
+                id=int(key),
+                type=step["class_type"],
+                inputs=sockets,
+                widgets_values=widgets,
                 pos=[0, 0],
                 size=[50, 50],
                 flags={},
@@ -1698,58 +1737,151 @@ def legacy_graph() -> dict[str, Any]:
                 mode=0,
                 properties={},
             )
-            for k, v in prompt.items()
-        ],
+        )
+    return dict(
+        version=0.4,
+        last_node_id=11,
+        last_link_id=len(links),
+        links=links,
+        nodes=nodes,
         extra=dict(generation=generation),
     )
 
 
-def test_legacy_replay(
+def legacy_catalog() -> dict[str, Any]:
+    catalog: dict[str, Any] = {}
+
+    def add(kind: str, outputs: list[str], **fields: Any) -> None:
+        required = {key: [v] if isinstance(v, str) else v for key, v in fields.items()}
+        catalog[kind] = dict(
+            name=kind,
+            input=dict(required=required),
+            input_order=dict(required=list(required)),
+            output=outputs,
+            output_name=outputs,
+            output_is_list=[False] * len(outputs),
+            output_node=not outputs,
+            python_module="nodes",
+        )
+
+    add(
+        "KSampler",
+        ["LATENT"],
+        model="MODEL",
+        seed=["INT", {"control_after_generate": True}],
+        steps="INT",
+        cfg="FLOAT",
+        sampler_name=[["euler"]],
+        scheduler=[["simple"]],
+        positive="CONDITIONING",
+        negative="CONDITIONING",
+        latent_image="LATENT",
+        denoise="FLOAT",
+    )
+    add(
+        "EmptyFlux2LatentImage", ["LATENT"], width="INT", height="INT", batch_size="INT"
+    )
+    add("EmptyLatentImage", ["LATENT"], width="INT", height="INT", batch_size="INT")
+    add(
+        "CheckpointLoaderSimple",
+        ["MODEL", "CLIP", "VAE"],
+        ckpt_name=[["cloud.safetensors"]],
+    )
+    add("CLIPTextEncode", ["CONDITIONING"], text="STRING", clip="CLIP")
+    add(
+        "UNETLoader",
+        ["MODEL"],
+        unet_name=[["sky.safetensors"]],
+        weight_dtype=[["default"]],
+    )
+    add(
+        "CLIPLoader",
+        ["CLIP"],
+        clip_name=[["words.safetensors"]],
+        type=[["flux"]],
+        device=[["default"]],
+    )
+    add("VAELoader", ["VAE"], vae_name=[["color.safetensors"]])
+    add("VAEDecode", ["IMAGE"], samples="LATENT", vae="VAE")
+    add("SaveImage", [], images="IMAGE", filename_prefix="STRING")
+    return catalog
+
+
+@pytest.mark.parametrize("checkpoint", [False, True])
+def test_upgrade(
+    checkpoint: bool,
     tmp_path: Path,
     server: Server,
     expected_prompt: Document,
+    workflow_posts: list[bytes],
     monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
 ) -> None:
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
     client, script = server
-    graph = legacy_graph()
+    root = tmp_path / "nested"
+    root.mkdir()
+    graph = legacy_graph(checkpoint=checkpoint)
     g = graph["extra"]["generation"]
     expected_prompt.clear()
     expected_prompt.update(g["api_prompt"])
     png = image_bytes("PNG", (512, 512))
-    target = tmp_path / "third.png"
-    companion = target.with_suffix(".json")
-    before = json.dumps(graph).encode()
-    companion.write_bytes(before)
-    g["batch_index"] = 0
-    sibling = tmp_path / "first.png"
-    sibling.write_bytes(png)
-    sibling.with_suffix(".json").write_text(json.dumps(graph))
-    assert not discover(tmp_path, mode="gc")
-    assert not discover(tmp_path, mode="dependencies")
-    batch = (
-        history("output", "output", "output")
-        .replace(b"same.png", b"first.png", 1)
-        .replace(b"same.png", b"second.png", 1)
+    first = root / "first.png"
+    first.write_bytes(png)
+    third = root / "third.png"
+    for i, path in [(0, first), (2, third)]:
+        g["batch_index"] = i
+        path.with_suffix(".json").write_text(json.dumps(graph) + "\n")
+    before = {p: p.read_bytes() for p in root.iterdir()}
+    assert not discover(tmp_path)
+    args = ["steersman", str(tmp_path), "--upgrade"]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    token = capsys.readouterr().out.split()[-1]
+    assert {p: p.read_bytes() for p in root.iterdir()} == before
+    monkeypatch.setattr(sys, "argv", args + ["--apply", token])
+    main()
+    assert first.read_bytes() == png and not third.exists()
+    for p in (first, third):
+        assert p.with_suffix(".json.bak").read_bytes() == before[p.with_suffix(".json")]
+    index = discover(tmp_path, mode="gc")
+    result = index[first].companion.extra.steersman_result
+    assert result and result.sha256 == hashlib.sha256(png).hexdigest()
+    assert index[third].companion.extra.steersman_result is None
+    capsys.readouterr()
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    assert "0 companions" in capsys.readouterr().out
+    info = (INFO, 200, json.dumps(legacy_catalog()).encode())
+    script.extend(
+        [
+            info,
+            info,
+            (
+                "POST /comfy/userdata/workflows%2Ftest.json?overwrite=false",
+                200,
+                b'"workflows/test.json"',
+            ),
+            info,
+            *(
+                [("GET /comfy/models/checkpoints", 200, b'["cloud.safetensors"]')]
+                if checkpoint
+                else [
+                    ("GET /comfy/models/text_encoders", 200, b'["words.safetensors"]'),
+                    ("GET /comfy/models/diffusion_models", 200, b'["sky.safetensors"]'),
+                ]
+            ),
+            POST,
+            (
+                HISTORY,
+                200,
+                history("output", "output", "output").replace(
+                    b"same.png", b"other.png", 2
+                ),
+            ),
+            view("output", png),
+        ]
     )
-    for result, download in [
-        (batch.replace(b'"9"', b'"10"'), None),
-        (batch.replace(b'"images": [', b'"images": [null, '), None),
-        (batch.replace(b"same.png", b"first.png"), None),
-        (batch, image_bytes("PNG")),
-        (batch, png + b"third"),
-    ]:
-        script.extend(
-            [
-                (INFO, 200, b'{"SaveImage":{"output_node":true}}'),
-                ("GET /comfy/models/text_encoders", 200, b'["words.safetensors"]'),
-                ("GET /comfy/models/diffusion_models", 200, b'["sky.safetensors"]'),
-                POST,
-                (HISTORY, 200, result),
-            ]
-        )
-        if download is not None:
-            script.append(view("output", download))
     origin = "http://127.0.0.1:1234"
 
     async def check() -> None:
@@ -1758,100 +1890,102 @@ def test_legacy_replay(
             base_url=origin,
             headers={"Origin": origin},
         ) as app:
-            first, item = (await app.get("/api/project")).json()["images"]
-            assert first["original"] and first["legacy"] and item["legacy"]
-            assert item["batch"].endswith("3 of 3") and item["seed"] == "42"
-            assert json.loads(item["inputs"])["expanded_prompt"] == g["expanded_prompt"]
-            app.headers["X-Steersman"] = "delete"
-            assert (
-                await app.post(
-                    "/api/delete",
-                    json={
-                        "selected": [
-                            {k: first[k] for k in ("source", "revision", "original")}
-                        ]
-                    },
-                )
-            ).status_code == 409
+            a, b = (await app.get("/api/project")).json()["images"]
+            assert b["batch"].endswith("3 of 3") and a["seed"] == "42"
             app.headers["X-Steersman"] = "metadata"
             assert (
                 await app.post(
-                    "/api/metadata/" + first["source"],
-                    json=dict(revision=first["revision"], tags=[], favorite=True),
+                    "/api/metadata/" + a["source"],
+                    json=dict(revision=a["revision"], tags=["kite"], favorite=True),
                 )
-            ).status_code == 409
-            assert (
-                await app.get("/api/form", params={"path": first["source"]})
-            ).status_code == 409
+            ).status_code == 200
+            form = await app.get("/api/form", params={"path": a["source"]})
+            assert form.status_code == 200, form.text
+            copied = form.json()
+            values = {f["key"]: f["value"] for f in copied["fields"]}
+            if checkpoint:
+                assert values["positive"] == "kite" and g["batch_id"] in b["batch"]
+            else:
+                assert values["expanded_prompt"] == g["expanded_prompt"]
+            values["seed"] = "43"
+            app.headers["X-Steersman"] = "save"
+            saved = await app.post(
+                "/api/save",
+                json=dict(
+                    path=a["source"],
+                    revision=copied["revision"],
+                    values=values,
+                    name="test",
+                ),
+            )
+            assert saved.status_code == 200, saved.text
+            assert "generation" not in json.loads(workflow_posts[0])["extra"]
+            assert json.loads(workflow_posts[0])["nodes"][0]["widgets_values"][0] == 43
             app.headers["X-Steersman"] = "replay"
-            url = item["replay"]
-            companion.write_bytes(before + b" ")
-            assert (await app.post(url)).status_code == 409
-            companion.write_bytes(before)
-            for _ in range(4):
-                assert (await app.post(url)).status_code == 409
-                assert not target.exists()
-            restored = (await app.post(url)).json()
-            assert restored["changed"] is None and restored["legacy"]
+            assert (await app.post(b["replay"])).status_code == 200
 
     asyncio.run(check())
-    assert target.read_bytes() == png + b"third" and sibling.read_bytes() == png
-    assert companion.read_bytes() == before
-    assert len(discover(tmp_path)) == 2
+    assert third.read_bytes() == png and first.read_bytes() == png
 
 
-def test_legacy_discovery(tmp_path: Path) -> None:
+def test_upgrade_skips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
     graph = legacy_graph()
-    g = graph["extra"]["generation"]
-    path = tmp_path / "record.json"
-    invalid_cases: list[dict[str, object]] = [
-        dict(schema_version=True),
-        dict(batch_index=3),
-        dict(batch_index=False),
-        dict(batch_id="bad"),
-        dict(model_files=["diffusion_models/other.safetensors"]),
-        dict(expanded_prompt=None),
-        dict(expanded_prompt="other"),
-        dict(api_prompt=g["submitted_api_prompt"]),
-    ]
-    for invalid in invalid_cases:
-        path.write_text(
-            json.dumps(dict(graph, extra=dict(generation={**g, **invalid})))
-        )
-        assert not discover(tmp_path)
-    g["batch_id"] = "12345678-1234-1234-1234-123456789abc"
-    path.write_text(json.dumps(graph))
-    original = path.with_suffix(".png")
-    assert discover(tmp_path)[original].companion.extra.steersman_output.batch_id == g[
-        "batch_id"
-    ].replace("-", "")
-    original.write_bytes(b"\x89PNG\r\n\x1a\n")
-    assert not discover(tmp_path)
-    original.write_bytes(image_bytes("PNG"))
-    assert not discover(tmp_path)
-    original.unlink()
-    original.symlink_to(path)
-    assert not discover(tmp_path)
-
-
-def test_legacy_checkpoint(tmp_path: Path) -> None:
-    graph = legacy_graph()
-    generation = graph["extra"]["generation"]
-    generation["request"]["model"] = "sdxl-base"
-    generation["expanded_prompt"] = None
-    generation["model_files"] = ["checkpoints/cloud.safetensors"]
-    prompt = generation["api_prompt"]
-    prompt["4"] = dict(
-        class_type="CheckpointLoaderSimple", inputs=dict(ckpt_name="cloud.safetensors")
+    raw = json.dumps(graph).encode()
+    for name in ["blocked", "linked", "damaged", "valid"]:
+        (tmp_path / f"{name}.json").write_bytes(raw)
+    (tmp_path / "blocked.json.bak").write_bytes(b"keep")
+    (tmp_path / "linked.png").symlink_to(tmp_path / "missing.png")
+    (tmp_path / "alias.json").symlink_to(tmp_path / "valid.json")
+    (tmp_path / "damaged.png").write_bytes(b"bad")
+    (tmp_path / "other.json").write_text("{}")
+    (tmp_path / "broken.json").write_text('{"unclosed"')
+    graph["extra"]["generation"]["expanded_prompt"] = "private-value"
+    (tmp_path / "conflict.json").write_text(json.dumps(graph))
+    for name in [".steersman-previews", ".steersman-trash"]:
+        (tmp_path / name).mkdir()
+        (tmp_path / name / "hidden.json").write_bytes(raw)
+    args = ["steersman", str(tmp_path), "--upgrade"]
+    monkeypatch.setattr(sys, "argv", args)
+    main()
+    report = capsys.readouterr().out
+    assert "1 companions selected" in report and "private-value" not in report
+    token = report.split()[-1]
+    target = tmp_path / "valid.json"
+    target.write_bytes(raw + b" ")
+    monkeypatch.setattr(sys, "argv", args + ["--apply", token])
+    with pytest.raises(SystemExit):
+        main()
+    assert (
+        target.read_bytes() == raw + b" " and not (tmp_path / "valid.json.bak").exists()
     )
-    prompt["5"]["class_type"] = "EmptyLatentImage"
-    prompt["6"]["inputs"] = dict(text="kite", clip=["4", 1])
-    prompt["7"]["inputs"]["clip"] = ["4", 1]
-    prompt["8"]["inputs"]["vae"] = ["4", 2]
-    del prompt["10"], prompt["11"]
-    graph["nodes"] = [n for n in graph["nodes"] if n["id"] < 10]
-    for node in graph["nodes"]:
-        node["type"] = prompt[str(node["id"])]["class_type"]
-    (tmp_path / "kite.json").write_text(json.dumps(graph))
-    record = discover(tmp_path)[tmp_path / "kite.png"].companion
-    assert record.extra.steersman_output.model_dump()["prompt"] == prompt
+    assert (tmp_path / "blocked.json.bak").read_bytes() == b"keep"
+
+
+def test_upgrade_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    raw = json.dumps(legacy_graph()).encode()
+    for name in ["a.json", "b.json"]:
+        (tmp_path / name).write_bytes(raw)
+    upgrade(tmp_path, None)
+    token = capsys.readouterr().out.split()[-1]
+    replace = os.replace
+
+    def fail(src: str, dst: str, **kwargs: Any) -> None:
+        if dst == "b.json":
+            raise OSError
+        replace(src, dst, **kwargs)
+
+    monkeypatch.setattr(os, "replace", fail)
+    with pytest.raises(ValueError, match="Stopped"):
+        upgrade(tmp_path, token)
+    parse_companion((tmp_path / "a.json").read_bytes())
+    assert (tmp_path / "b.json").read_bytes() == raw
+    assert all(
+        (tmp_path / name).read_bytes() == raw for name in ["a.json.bak", "b.json.bak"]
+    )
+    assert not list(tmp_path.glob("*.tmp"))
+    upgrade(tmp_path, None)
+    assert "0 companions" in capsys.readouterr().out
