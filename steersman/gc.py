@@ -14,7 +14,7 @@ from fastapi import HTTPException
 
 from steersman.companion import Output, companion_path
 from steersman.form import media_fields, read_form
-from steersman.model_files import MODEL_LOADERS, model_field
+from steersman.model_files import MODEL_LOADERS, model_field, model_file
 from steersman.project import Entry, discover, revision
 from steersman.registry import ModelName
 from steersman.replay import open_parent, plan, read_image
@@ -53,10 +53,10 @@ def _models(output: Output, root: Path | None, verified: dict[ModelName, str]) -
             return False
         if spec:
             for field in spec[1:]:
-                value = node.inputs.get(field)
-                if not isinstance(value, str):
+                model = model_file(spec[0], node.inputs.get(field))
+                if not model:
                     return False
-                required.add(ModelName(folder=spec[0], name=value))
+                required.add(model)
     if {ref.name for ref in output.models} != {m.name for m in required} or len(
         required
     ) != len(output.model_pins):

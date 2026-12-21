@@ -305,15 +305,17 @@ The registry performs no startup scans or hashing.
 
 Before generation or Replay, Steersman checks literal filenames upstream of output nodes against
 ComfyUI's `/models/{folder}` for standard checkpoint, LoRA, ControlNet, UNET,
-CLIP (including Dual and Vision), style and GLIGEN loaders. Other nodes,
-linked inputs and VAEs (which can represent several files or built-in options)
-remain subject to ComfyUI validation. A remote listing establishes names only.
+CLIP (including Dual and Vision), style and GLIGEN loaders. This also covers
+`VAELoader.vae_name` files in `vae`. ComfyUI validates other nodes, linked inputs,
+`pixel_space` and approximate VAEs from `vae_approx`. A remote listing establishes
+names only.
 
 Use `steersman --models-dir /mnt/comfy/models [directory]` or pass
 `models_dir=Path(...)` to Python's `generate` to record SHA-256 identities
 in new companions. Replay checks each step’s pins before uploading its sources
 or queueing its prompt. It stops if the mapping is absent or the bytes differ.
-Unpinned Replay remains name-only.
+Replay checks unpinned models by name only, including VAEs in older companions
+that pin other models.
 This verifies files at submission time. Keep files stable through execution
 and account for models already cached in ComfyUI.
 
