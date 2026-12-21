@@ -525,6 +525,12 @@ def create_app(
                     if field.kind == kind
                     and (kind == "media" or field.key in exported.text_fields)
                 ]
+            except httpx.TransportError:
+                raise HTTPException(502, "Check the ComfyUI connection.") from None
+            except httpx.HTTPStatusError as error:
+                if error.response.status_code in (408, 502, 504):
+                    raise HTTPException(502, "Check the ComfyUI connection.") from None
+                choices[path] = None
             except (httpx.HTTPError, ValueError, OverflowError, RecursionError):
                 choices[path] = None
         return choices

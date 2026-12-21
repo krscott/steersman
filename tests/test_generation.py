@@ -1256,7 +1256,7 @@ def test_source_images(
             case "/userdata/workflows/example.json":
                 return httpx.Response(200, json=graph)
             case "/userdata":
-                return httpx.Response(200, json=[])
+                return httpx.Response(200, json=["example.json"])
             case "/object_info":
                 return httpx.Response(200, json=catalog)
             case "/upload/image":
@@ -1290,6 +1290,8 @@ def test_source_images(
             base_url=origin,
             headers={"Origin": origin, "X-Steersman": "generate"},
         ) as app:
+            compatible = await app.get("/api/compatible?kind=media")
+            assert compatible.json() == {"example.json": ["photo"]}
             form = (await app.get("/api/form?path=example.json")).json()
             job = dict(
                 path=form["path"],
@@ -1325,21 +1327,47 @@ def test_source_images(
                 },
             )
             assert save.status_code == 422
-            assert posts == ["/upload/image", "/upload/image", "/prompt"]
+            job.pop("uploads")
+            job["project_inputs"] = {"photo": item["source"]}
+            result = await app.post("/api/generate", json=job)
+            assert result.status_code == 200, result.text
+            (child,) = result.json()
+            assert child["dependencies"] == [item["name"]]
+            path = tmp_path / child["name"]
+            assert len(list(path.parent.iterdir())) == 2
+            source = parse_companion(
+                path.with_suffix(".json").read_bytes()
+            ).extra.steersman_output.sources["photo"]
+            assert source.path == "../" + item["name"] and source.sha256 == digest
+            assert posts == [
+                "/upload/image",
+                "/upload/image",
+                "/prompt",
+                "/upload/image",
+                "/prompt",
+            ]
 
     with httpx.Client(
         base_url="http://example.test", transport=httpx.MockTransport(handler)
     ) as http:
         client = ComfyUI(http)
         asyncio.run(check(client))
-        (original,) = discover(tmp_path)
+        original = next(
+            path for path in discover(tmp_path) if (path.parent / name).exists()
+        )
         source = original.parent / name
         assert source.read_bytes() == png
         undecodable = tmp_path / "bad\udce9.png"
         undecodable.write_bytes(png)
         with pytest.raises(ValueError):
             generate(tmp_path, client, "example.json", sources={"photo": undecodable})
-        assert posts == ["/upload/image", "/upload/image", "/prompt"]
+        assert posts == [
+            "/upload/image",
+            "/upload/image",
+            "/prompt",
+            "/upload/image",
+            "/prompt",
+        ]
         (other,) = generate(tmp_path, client, "example.json", sources={"photo": source})
         for path in (original, other):
             assert json.loads(path.with_suffix(".json").read_bytes())["nodes"][0][

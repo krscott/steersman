@@ -665,9 +665,9 @@
                 {@const changed = request.pending.some(input => input.actual)}
                 <div class="review" role="alert">
                   <strong>{changed ? 'Source bytes have changed' : 'Review sources'}</strong>
-                  <p>ComfyUI will receive entire files, including metadata. Only approve paths you trust.</p>
+                  <p>ComfyUI may receive entire files, including metadata. Only approve paths you trust.</p>
                   {#each request.pending as input}
-                    <p>{input.restore ? 'Restore and upload' : 'Upload'} <code dir="ltr">{quoted(input.path)}</code> for <code dir="ltr">{quoted(input.field)}</code> in <code dir="ltr">{quoted(input.consumer)}</code></p>
+                    <p>{input.restore ? 'Restore and read' : 'Read'} <code dir="ltr">{quoted(input.path)}</code> for <code dir="ltr">{quoted(input.field)}</code> in <code dir="ltr">{quoted(input.consumer)}</code></p>
                     {#if input.actual}
                       <span>Recorded SHA-256</span><br/><code>{input.expected}</code><br/>
                       <span>Current SHA-256</span><br/><code>{input.actual}</code>

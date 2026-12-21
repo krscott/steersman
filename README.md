@@ -148,8 +148,9 @@ or WebP for each media field. **Generate** sends the
 whole file (including metadata) to ComfyUI under a SHA-256 based name.
 Uploads may remain on the server even if generation fails. Browsers hide
 local paths, so Steersman keeps one copy per distinct image in the batch.
-**Copy to Generator** requires a fresh selection and warns before uploading
-if the bytes differ from the companion. Save to ComfyUI keeps the recorded
+**Copy to Generator** requires a fresh selection. Steersman warns when a
+local file differs from the companion. **Use as input** explicitly replaces
+that source with the selected gallery item. Save to ComfyUI keeps the recorded
 remote name even when a local image is selected.
 
 Python callers can pass `sources={"photo": Path("input.png")}` to
