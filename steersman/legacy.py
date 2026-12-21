@@ -208,7 +208,7 @@ def _check_graph(graph: dict[str, Any], output: Output) -> None:
         if [socket["name"] for socket in sockets] != list(expected):
             raise ValueError
         for index, socket in enumerate(sockets):
-            if type(socket["link"]) is not int:
+            if "widget" in socket or type(socket["link"]) is not int:
                 raise ValueError
             row = links.pop(socket["link"])
             if (

@@ -1944,6 +1944,9 @@ def test_upgrade_skips(
         altered["nodes"][0][key] = value
         (tmp_path / f"{key}.json").write_text(json.dumps(altered))
     altered = legacy_graph()
+    altered["nodes"][0]["inputs"][0]["widget"] = {"name": "model"}
+    (tmp_path / "widget.json").write_text(json.dumps(altered))
+    altered = legacy_graph()
     altered["extra"]["generation"]["api_prompt"]["3"]["_meta"] = {
         "private": "private-value"
     }
