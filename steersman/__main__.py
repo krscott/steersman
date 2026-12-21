@@ -10,6 +10,7 @@ from steersman.gc import collect
 from steersman.lib import STATIC, create_app
 from steersman.model_files import download
 from steersman.registry import ModelName
+from steersman.upgrade import upgrade
 
 
 def main() -> None:
@@ -32,6 +33,11 @@ def main() -> None:
         help="Install one registered model into --models-dir and exit",
     )
     parser.add_argument(
+        "--upgrade",
+        action="store_true",
+        help="Plan offline conversion of legacy PNG companions",
+    )
+    parser.add_argument(
         "--gc",
         action="store_true",
         help="Plan collection of tracked Originals in an explicit directory",
@@ -43,12 +49,24 @@ def main() -> None:
         "--budget-bytes", type=int, help="Target tracked Original bytes for --gc"
     )
     parser.add_argument(
-        "--apply", metavar="TOKEN", help="Apply a reviewed --gc dry run"
+        "--apply", metavar="TOKEN", help="Apply a reviewed --gc or --upgrade dry run"
     )
     args = parser.parse_args()
     filters = [n for n in (args.older_than_days, args.budget_bytes) if n is not None]
-    if args.gc:
-        if not args.directory or args.download_model or not filters or min(filters) < 0:
+    if args.gc or args.upgrade:
+        if args.upgrade and (
+            not args.directory
+            or args.gc
+            or filters
+            or args.download_model
+            or args.models_dir is not None
+        ):
+            parser.error(
+                "--upgrade requires an explicit directory without GC or model options"
+            )
+        if args.gc and (
+            not args.directory or args.download_model or not filters or min(filters) < 0
+        ):
             parser.error(
                 "--gc requires an explicit directory and a nonnegative age or budget, without --download-model"
             )
@@ -56,6 +74,9 @@ def main() -> None:
             root = Path(args.directory).absolute()
             if root.resolve(strict=True) != root or not root.is_dir():
                 parser.error("Use a real project directory without symlinks or ..")
+            if args.upgrade:
+                upgrade(root, args.apply)
+                return
             collect(
                 root,
                 days=args.older_than_days,
@@ -66,7 +87,9 @@ def main() -> None:
         except (ValueError, OSError, RuntimeError) as error:
             parser.error(str(error))
         return
-    if filters or args.apply is not None:
+    if args.apply is not None:
+        parser.error("--apply requires --gc or --upgrade")
+    if filters:
         parser.error("Collection options require --gc")
     if args.directory is None:
         args.directory = "."
