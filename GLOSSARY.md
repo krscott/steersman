@@ -22,7 +22,7 @@ _Type_: `FormField`
 One execution of a **Workflow** with resolved inputs. It can produce multiple outputs.
 
 **Original**:
-The full-resolution media for one output of a **Generation**, including a replacement restored by **Replay**.
+The full image or text for one output of a **Generation**, including a replacement restored by **Replay**.
 
 **Companion file**:
 The authoritative record of one output, including its position in the **Generation**, **Workflow**, **Form**, resolved inputs, model references, tags, and favorite status. It survives removal of the **Original**.
@@ -47,3 +47,9 @@ An output whose **Original** is protected from garbage collection.
 
 **Garbage collection**:
 Removal of eligible **Originals** while retaining their previews and **Companion files**.
+
+**Gallery item**:
+One recorded output in a **Project**, even when its **Original** is missing.
+
+**Use as input**:
+Fill a compatible **Form field** with a **Gallery item**. Generating with that source creates a **Dependency**.

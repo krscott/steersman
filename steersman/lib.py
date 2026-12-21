@@ -54,7 +54,7 @@ from steersman.generation import (
 )
 from steersman.model_files import ModelError, preflight
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
-from steersman.replay import Approval, authorized_image, plan
+from steersman.replay import Approval, authorized_image, plan, read_image
 
 STATIC = Path(__file__).with_name("static")
 
@@ -68,6 +68,8 @@ class Metadata(BaseModel):
 
 class GalleryImage(Metadata):
     name: str
+    kind: str
+    dependencies: list[str]
     original: str | None
     preview: str | None
     batch_id: str
@@ -130,6 +132,7 @@ class Job(BaseModel):
 
 
 class GenerateJob(Job):
+    project_inputs: dict[str, str] = {}
     uploads: dict[str, str] = {}
 
 
@@ -444,6 +447,12 @@ def create_app(
         source = secrets.token_hex(16)
         item = GalleryImage(
             source=source,
+            kind="text" if path.suffix.lower() == ".txt" else "media",
+            dependencies=[
+                _label(local.relative_to(directory))
+                for src in output.sources.values()
+                if (local := src.local_path(path)).is_relative_to(directory)
+            ],
             revision=entry.companion_digest.hex(),
             name=_label(path.relative_to(directory)),
             original=register(path, entry.original) if entry.original else None,
@@ -475,7 +484,7 @@ def create_app(
     order = [
         gallery_image(path, entry).source
         for path, entry in sorted(discover(directory).items())
-        if path.suffix.lower() in IMAGE_SUFFIXES
+        if path.suffix.lower() in IMAGE_SUFFIXES | {".txt"}
     ]
 
     # A refresh replaces the index. In-flight lookups can finish against
@@ -759,13 +768,17 @@ def create_app(
                     for node, a in step.inputs.items()
                 }
                 check_models(output, replay=True)
-                for node, source in selected.items():
+                for key, source in selected.items():
+                    node, name = step.targets[key]
+                    if step.inputs[key].text:
+                        output.prompt[node].inputs[name] = source.name
+                        continue
                     try:
                         client.upload_image(source.name, source.data)
                     except (ValueError, httpx.HTTPError):
                         raise HTTPException(
                             502,
-                            f"Could not confirm upload of {step.inputs[node].path}. Check ComfyUI inputs and connection.",
+                            f"Could not confirm upload of {step.inputs[key].path}. Check ComfyUI inputs and connection.",
                         ) from None
                     output.prompt[node].inputs["image"] = source.name
                 try:
@@ -830,10 +843,46 @@ def create_app(
                     422,
                     "Choose a valid PNG, JPEG, GIF or WebP image. Nothing submitted.",
                 ) from None
+            source_paths = {key: source.name for key, source in selected.items()}
+            project_text: dict[str, Source] = {}
+            originals: dict[str, Path] = {}
+            for key, token in job.project_inputs.items():
+                pair = sources.get(token)
+                if not pair or key in selected:
+                    raise HTTPException(
+                        409, "Choose a current gallery item for each input."
+                    )
+                target, item = pair
+                if not target.original:
+                    raise HTTPException(409, "Replay the missing original first.")
+                _read_companion(directory, target.path, bytes.fromhex(item.revision))
+                source = read_image(
+                    target.path, text=item.kind == "text", expected=target.original
+                )
+                if item.kind == "text":
+                    if job.values.get(key) != source.name:
+                        raise HTTPException(
+                            409, "Text changed. Choose the source again."
+                        )
+                    project_text[key] = source
+                else:
+                    selected[key] = source
+                originals[key] = target.path
             job.values.update({k: s.name for k, s in selected.items()})
             resolved, output = edited(job)
             form = read_form(resolved.workflow)
             media = {f.key for f in media_fields(form)}
+            text_fields = (
+                {f.key for f in form.fields if f.kind == "text"} if form else set()
+            )
+            if project_text.keys() - text_fields:
+                raise HTTPException(422, "Choose a text field.")
+            for key, path in originals.items():
+                source_paths[key] = os.path.relpath(path, directory / output.batch_id)
+            for key, source in project_text.items():
+                output.sources[key] = SourceMedia(
+                    path=source_paths[key], sha256=source.sha256
+                )
             if selected.keys() != media:
                 raise HTTPException(
                     422, "Choose a local image for each media field. Nothing submitted."
@@ -844,7 +893,7 @@ def create_app(
                 raise HTTPException(422, f"{error} Nothing submitted.") from None
             check_models(output, replay=False, sinks=resolved.sinks)
             try:
-                upload(client, resolved.workflow, output, selected)
+                upload(client, resolved.workflow, output, selected, paths=source_paths)
             except (ValueError, httpx.HTTPError):
                 raise HTTPException(
                     502,
@@ -858,7 +907,9 @@ def create_app(
                     output,
                     previews=previews,
                     sinks=resolved.sinks,
-                    copies={s.name: s.data for s in selected.values()},
+                    copies={
+                        s.name: s.data for k, s in selected.items() if k in job.uploads
+                    },
                 )
                 entries = discover(directory, batch=paths[0].parent)
                 results = [gallery_image(path, entries[path]) for path in paths]
@@ -988,13 +1039,18 @@ def create_app(
                     or saved.st_ctime_ns != current.st_ctime_ns
                 ):
                     raise HTTPException(404)
-                with Image.open(
-                    stream, formats=["PNG", "JPEG", "GIF", "WEBP"]
-                ) as decoded:
-                    media_type = Image.MIME[decoded.format or ""]
-                    decoded.verify()
-                stream.seek(0)
-                data = stream.read()
+                if path.suffix.lower() == ".txt":
+                    media_type = "text/plain"
+                    data = stream.read()
+                    data.decode()
+                else:
+                    with Image.open(
+                        stream, formats=["PNG", "JPEG", "GIF", "WEBP"]
+                    ) as decoded:
+                        media_type = Image.MIME[decoded.format or ""]
+                        decoded.verify()
+                    stream.seek(0)
+                    data = stream.read()
                 if os.fstat(stream.fileno()).st_ctime_ns != saved.st_ctime_ns:
                     raise HTTPException(404)
         except Exception:

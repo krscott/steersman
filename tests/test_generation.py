@@ -2034,7 +2034,10 @@ def test_upgrade_failure(
     assert "0 companions" in capsys.readouterr().out
 
 
-def test_generated_caption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("standalone", [False, True])
+def test_generated_caption(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, standalone: bool
+) -> None:
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
     graph: dict[str, Any] = dict(
         version=0.4,
@@ -2082,6 +2085,10 @@ def test_generated_caption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
             output=[] if link else ["STRING"],
             output_node=bool(link),
         )
+    if standalone:
+        graph["links"].pop()
+        graph["nodes"].pop()
+        graph["nodes"][0]["outputs"][0]["links"].pop()
     caption = "  snow ☃\r\nsecond line\t "
     png = image_bytes("PNG")
     prompts: list[dict[str, Any]] = []
@@ -2101,7 +2108,9 @@ def test_generated_caption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
                 return httpx.Response(200, content=POST[2])
             case "/history/mine":
                 result = json.loads(history("output", "output"))
-                if len(prompts) == 1:
+                if standalone:
+                    result["mine"]["outputs"] = {}
+                if standalone or len(prompts) == 1:
                     result["mine"]["outputs"].update(
                         {"5": {"text": [caption]}, "8": {"text": ["unrelated"]}}
                     )
@@ -2114,9 +2123,67 @@ def test_generated_caption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
     origin = "http://127.0.0.1:1234"
 
     async def check(client: ComfyUI) -> None:
-        first, target = generate(
+        results = generate(
             tmp_path, client, "example.json", overrides={"idea": "winter"}
         )
+        if standalone:
+            (original,) = results
+            assert (
+                original.suffix == ".txt" and original.read_bytes() == caption.encode()
+            )
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+                base_url=origin,
+                headers={"Origin": origin},
+            ) as app:
+                (item,) = (await app.get("/api/project")).json()["images"]
+                response = await app.get(item["original"])
+                assert item["kind"] == "text" and response.text == caption
+                assert response.headers["content-type"].startswith("text/plain")
+                form = (await app.get("/api/form?path=example.json")).json()
+                job = dict(
+                    path=form["path"],
+                    revision=form["revision"],
+                    values={"idea": caption},
+                    project_inputs={"idea": item["source"]},
+                )
+                generated = await app.post(
+                    "/api/generate", headers={"X-Steersman": "generate"}, json=job
+                )
+                assert generated.status_code == 200, generated.text
+                (child,) = generated.json()
+                assert child["dependencies"] == [item["name"]]
+                target = tmp_path / child["name"]
+                assert len(list(target.parent.iterdir())) == 2
+                target.unlink()
+                original.write_bytes(b"changed")
+                assert (
+                    await app.post(
+                        "/api/generate", headers={"X-Steersman": "generate"}, json=job
+                    )
+                ).status_code == 409
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+                base_url=origin,
+                headers={"Origin": origin, "X-Steersman": "replay"},
+            ) as app:
+                url = next(
+                    i["replay"]
+                    for i in (await app.get("/api/project")).json()["images"]
+                    if i["replay"]
+                )
+                review = await app.post(url)
+                assert review.status_code == 428
+                changed = await app.post(url, json=review.json()["detail"])
+                assert changed.status_code == 428
+                replay = await app.post(
+                    url, json=review.json()["detail"] + changed.json()["detail"]
+                )
+                assert replay.status_code == 200, replay.text
+                assert prompts[-1]["3"]["inputs"]["prompt"] == "changed"
+                assert target.read_bytes() == caption.encode()
+            return
+        first, target = results
         for path in (first, target):
             output = parse_companion(
                 path.with_suffix(".json").read_bytes()

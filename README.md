@@ -13,7 +13,7 @@ a free port. Ctrl+C waits for active requests, including generation, to finish. 
 a trusted machine. Other local users can reach the server.
 
 Steersman scans the project at startup. Restart to pick up external changes. The gallery
-shows tracked PNG, JPEG, GIF and WebP images and their generation details
+shows tracked PNG, JPEG, GIF and WebP images, UTF-8 text and their generation details
 even when ComfyUI is offline. Tap, double-click or press Enter to open a
 tile. The whole image fits the screen, or the browser window if fullscreen
 is unavailable. Use Left and Right to browse. Press Escape or click or tap
@@ -117,6 +117,27 @@ one tile. Completed images appear if they match the active filters. Closing the 
 submission. If the connection drops or saving fails, check ComfyUI history
 and reload the page for saved results before submitting again. Restart to discover partial batches.
 
+### Use a gallery item as input
+
+In **Details**, choose **Use as input**, then a saved workflow and field.
+Images fit media fields and text fits text fields. Adjust the other controls
+and choose **Generate** when ready. Editing linked text makes it independent.
+Project inputs stay in place. Their relative paths and SHA-256 hashes go in
+the new companion. Follow **Inputs** and **Used by** to move between records,
+including missing originals. Replay a missing original before using it.
+
+For image descriptions, put `qwen3vl_4b_int8_convrot.safetensors` in ComfyUI’s
+`models/text_encoders`, open and save [Describe image](examples/Describe%20image.json)
+in ComfyUI and refresh workflows. The example uses the built-in CLIPLoader
+in `stable_diffusion` mode. Edit **Instruction** to change the default
+“Describe the image in detail.” Steersman does not install models.
+
+When a workflow returns no images, each directly previewed `TextGenerate`
+result becomes a UTF-8 `.txt` original with its own companion. Other
+`PreviewAny` values are ignored. Use **All**, **Images** or **Text** to
+filter the gallery. Open a text tile to read the full result. Garbage
+collection retains text originals and outputs that depend on text.
+
 ### Source images
 
 Expose a LoadImage node with a form field such as
@@ -192,7 +213,7 @@ must support hard links for atomic restoration without overwriting files.
 Review the listed paths before approving uploads. ComfyUI receives the whole
 image, including metadata. Replay follows missing originals through project
 companions and stops on cycles. For other missing files, restore them manually.
-Source paths must lead to regular images without symlinks. If an input’s SHA-256
+Source paths must lead to regular images or text files without symlinks. If an input’s SHA-256
 differs, including after regeneration, approve the changed file or cancel.
 Completed restores remain available if you cancel or a later step fails.
 

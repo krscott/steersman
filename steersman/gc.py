@@ -98,7 +98,12 @@ def _reason(
             read_form(record.model_dump(by_alias=True))
         ):
             return "untracked media input"
-        inputs = plan(path, lambda _: record, set())[path].inputs
+        step = plan(path, lambda _: record, set())[path]
+        inputs = {
+            step.targets[key][0]: a for key, a in step.inputs.items() if not a.text
+        }
+        if any(a.text for a in step.inputs.values()):
+            return "text dependency"
         loaders = {
             key for key, node in output.prompt.items() if node.class_type == "LoadImage"
         }
