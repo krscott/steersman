@@ -2006,3 +2006,249 @@ def test_upgrade_failure(
     assert not list(tmp_path.glob("*.tmp"))
     upgrade(tmp_path, None)
     assert "0 companions" in capsys.readouterr().out
+
+
+def test_generated_caption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path)
+    graph: dict[str, Any] = dict(
+        version=0.4,
+        last_node_id=9,
+        last_link_id=2,
+        nodes=[],
+        links=[[1, 3, 0, 5, 0, "STRING"], [2, 3, 0, 9, 0, "STRING"]],
+        extra=dict(
+            steersman=dict(
+                version=1,
+                fields=[dict(key="idea", kind="text", node_id=3, input="prompt")],
+            )
+        ),
+    )
+    catalog: dict[str, Any] = {}
+    for key, kind, name, link in [
+        (3, "TextGenerate", "prompt", 0),
+        (5, "PreviewAny", "source", 1),
+        (9, "Render", "text", 2),
+    ]:
+        graph["nodes"].append(
+            dict(
+                id=key,
+                type=kind,
+                pos=[0, 0],
+                size=[100, 100],
+                flags={},
+                order=link,
+                mode=0,
+                properties={},
+                inputs=[dict(name=name, type="STRING", link=link)] if link else [],
+                outputs=(
+                    [] if link else [dict(name="STRING", type="STRING", links=[1, 2])]
+                ),
+                widgets_values=[] if link else ["default"],
+            )
+        )
+        catalog[kind] = dict(
+            input=dict(
+                required={
+                    name: ["STRING", dict(forceInput=True)] if link else ["STRING"]
+                }
+            ),
+            input_order=dict(required=[name]),
+            output=[] if link else ["STRING"],
+            output_node=bool(link),
+        )
+    caption = "  snow ☃\r\nsecond line\t "
+    png = image_bytes("PNG")
+    prompts: list[dict[str, Any]] = []
+    saved: list[dict[str, Any]] = []
+
+    def respond(request: httpx.Request) -> httpx.Response:
+        match request.url.path:
+            case "/object_info":
+                return httpx.Response(200, json=catalog)
+            case "/userdata/workflows/example.json":
+                return httpx.Response(200, json=graph)
+            case "/userdata/workflows/test.json":
+                saved.append(json.loads(request.content))
+                return httpx.Response(200, json="workflows/test.json")
+            case "/prompt":
+                prompts.append(json.loads(request.content)["prompt"])
+                return httpx.Response(200, content=POST[2])
+            case "/history/mine":
+                result = json.loads(history("output", "output"))
+                if len(prompts) == 1:
+                    result["mine"]["outputs"].update(
+                        {"5": {"text": [caption]}, "8": {"text": ["unrelated"]}}
+                    )
+                return httpx.Response(200, json=result)
+            case "/view":
+                return httpx.Response(200, content=png)
+            case _:
+                raise AssertionError(request.url)
+
+    origin = "http://127.0.0.1:1234"
+
+    async def check(client: ComfyUI) -> None:
+        first, target = generate(
+            tmp_path, client, "example.json", overrides={"idea": "winter"}
+        )
+        for path in (first, target):
+            output = parse_companion(
+                path.with_suffix(".json").read_bytes()
+            ).extra.steersman_output
+            assert output.resolved_inputs == {"idea": "winter"}
+            assert output.model_dump()["text_capture"] == {
+                "submitted_prompt": prompts[0],
+                "generated_text": {"3": caption},
+            }
+            assert output.prompt.keys() == {"9"}
+            assert output.prompt["9"].inputs == {"text": caption}
+        target.unlink()
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+            headers={"Origin": origin},
+        ) as app:
+            _, item = (await app.get("/api/project")).json()["images"]
+            replay = await app.post(item["replay"], headers={"X-Steersman": "replay"})
+            assert replay.status_code == 200, replay.text
+            assert (
+                target.read_bytes() == png
+                and prompts[1] == output.model_dump()["prompt"]
+            )
+            form = (await app.get("/api/form", params={"path": item["source"]})).json()
+            assert form["fields"][0]["value"] == "winter"
+            save = await app.post(
+                "/api/save",
+                headers={"X-Steersman": "save"},
+                json=dict(
+                    path=item["source"],
+                    revision=form["revision"],
+                    values={"idea": "spring"},
+                    name="test",
+                ),
+            )
+            assert save.status_code == 200, save.text
+            assert saved[0]["nodes"][0]["widgets_values"] == ["spring"]
+            assert saved[0]["links"] == graph["links"] and len(prompts) == 2
+
+    with httpx.Client(
+        transport=httpx.MockTransport(respond), base_url="http://example.test"
+    ) as http:
+        asyncio.run(check(ComfyUI(http)))
+
+
+@pytest.mark.parametrize("text", [None, [], ["   "], ["a", "b"], "a", [7]])
+def test_caption_failure_before_batch(
+    server: Server, tmp_path: Path, expected_prompt: Document, text: JsonValue
+) -> None:
+    client, script = server
+    expected_prompt["12"] = dict(class_type="TextGenerate", inputs={})
+    expected_prompt["13"] = dict(class_type="PreviewAny", inputs={"source": ["12", 0]})
+    expected_prompt["14"] = dict(class_type="Encode", inputs={"text": ["12", 0]})
+    result = json.loads(history("output"))
+    result["mine"]["outputs"]["13"] = {"text": text}
+    script.extend(
+        [
+            (GET, 200, WORKFLOW.read_bytes()),
+            POST,
+            (HISTORY, 200, json.dumps(result).encode()),
+        ]
+    )
+    with pytest.raises(ValueError, match="one nonblank text"):
+        generate(
+            tmp_path,
+            client,
+            "example.json",
+            lambda graph, form, values: Export(graph, expected_prompt, [], {}),
+        )
+    assert not list(tmp_path.iterdir())
+
+
+@pytest.mark.parametrize("count", [0, 2])
+def test_caption_requires_unique_preview(
+    server: Server, tmp_path: Path, expected_prompt: Document, count: int
+) -> None:
+    client, script = server
+    expected_prompt["12"] = dict(class_type="TextGenerate", inputs={})
+    expected_prompt["14"] = dict(class_type="Encode", inputs={"text": ["12", 0]})
+    for index in range(count):
+        expected_prompt[str(15 + index)] = dict(
+            class_type="PreviewAny", inputs={"source": ["12", 0]}
+        )
+    script.append((GET, 200, WORKFLOW.read_bytes()))
+    with pytest.raises(ValueError, match="one PreviewAny"):
+        generate(
+            tmp_path,
+            client,
+            "example.json",
+            lambda graph, form, values: Export(graph, expected_prompt, [], {}),
+        )
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="Linux model tree")
+def test_chained_captions_partial_batch(
+    server: Server,
+    expected_prompt: Document,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    client, script = server
+    expected_prompt.update(
+        {
+            "10": dict(class_type="TextGenerate", inputs={"clip": ["20", 0]}),
+            "11": dict(class_type="PreviewAny", inputs={"source": ["10", 0]}),
+            "12": dict(class_type="TextGenerate", inputs={"prompt": ["10", 0]}),
+            "13": dict(class_type="PreviewAny", inputs={"source": ["12", 0]}),
+            "9": dict(
+                class_type="Render", inputs={"text": ["12", 0], "clip": ["21", 0]}
+            ),
+            "14": dict(class_type="TextGenerate", inputs={}),
+            "15": dict(class_type="Encode", inputs={"text": ["14", 0]}),
+            "20": dict(
+                class_type="CLIPLoader", inputs={"clip_name": "caption.safetensors"}
+            ),
+            "21": dict(
+                class_type="CLIPLoader", inputs={"clip_name": "render.safetensors"}
+            ),
+        }
+    )
+    folder = tmp_path / "text_encoders"
+    folder.mkdir()
+    for name in ("render", "caption"):
+        (folder / f"{name}.safetensors").write_bytes(name.encode())
+    result = json.loads(history("output", "output"))
+    result["mine"]["outputs"].update(
+        {"11": {"text": [" first "]}, "13": {"text": [" second "]}}
+    )
+    sinks = {"Render", "PreviewAny"}
+    listing = "GET /comfy/models/text_encoders"
+    script.extend(
+        [
+            (GET, 200, WORKFLOW.read_bytes()),
+            (listing, 200, b'["caption.safetensors","render.safetensors"]'),
+            POST,
+            (HISTORY, 200, json.dumps(result).encode()),
+            view("output", image_bytes("PNG")),
+            view("output", b"invalid"),
+        ]
+    )
+    with pytest.raises(UnidentifiedImageError):
+        generate(
+            tmp_path,
+            client,
+            "example.json",
+            lambda graph, form, values: Export(graph, expected_prompt, [], {}, sinks),
+            models_dir=tmp_path,
+        )
+    (entry,) = discover(tmp_path).values()
+    output = entry.companion.extra.steersman_output
+    assert (output.batch_index, output.batch_size) == (0, 2)
+    assert output.text_capture and output.text_capture.generated_text == {
+        "10": " first ",
+        "12": " second ",
+    }
+    assert output.prompt["9"].inputs["text"] == " second "
+    assert [pin.model.name for pin in output.model_pins] == ["render.safetensors"]
+    script.append((listing, 200, b'["render.safetensors"]'))
+    preflight(client, output, tmp_path, replay=True, sinks=sinks)

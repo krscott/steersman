@@ -42,12 +42,14 @@ from steersman.companion import (
 from steersman.exporter import export_with_catalog
 from steersman.form import media_fields, read_form
 from steersman.generation import (
+    CaptureError,
     Export,
     ReplayMismatch,
     Source,
     replay_image,
     resolve,
     save_batch,
+    text_previews,
     upload,
 )
 from steersman.model_files import ModelError, preflight
@@ -165,7 +167,10 @@ def _settings(
 ) -> str:
     # A changed selector can add or remove its dotted child inputs.
     nodes: dict[str, tuple[str, Document]] = {}
-    for key, node in output.prompt.items():
+    prompt = (
+        output.text_capture.submitted_prompt if output.text_capture else output.prompt
+    )
+    for key, node in prompt.items():
         names = changes.get(key, {})
         inputs = {
             name: value
@@ -626,6 +631,11 @@ def create_app(
                 409,
                 f"{error} Check ComfyUI history and installed nodes.",
             ) from None
+        except CaptureError as error:
+            assert submission is not None
+            raise HTTPException(
+                502, f"ComfyUI accepted prompt {submission.prompt_id}. {error}"
+            ) from None
         except ExecutionError as error:
             raise HTTPException(
                 502, f"{error}. Check execution details in ComfyUI."
@@ -824,6 +834,10 @@ def create_app(
                 raise HTTPException(
                     422, "Choose a local image for each media field. Nothing submitted."
                 )
+            try:
+                previews = text_previews(output, resolved.sinks)
+            except CaptureError as error:
+                raise HTTPException(422, f"{error} Nothing submitted.") from None
             check_models(output, replay=False, sinks=resolved.sinks)
             try:
                 upload(client, resolved.workflow, output, selected)
@@ -838,6 +852,8 @@ def create_app(
                     submission,
                     resolved.workflow,
                     output,
+                    previews=previews,
+                    sinks=resolved.sinks,
                     copies={s.name: s.data for s in selected.values()},
                 )
                 entries = discover(directory, batch=paths[0].parent)
