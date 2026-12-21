@@ -1,4 +1,4 @@
-"""Run one saved workflow and keep its image batch in a project."""
+"""Run one saved workflow and keep its output batch in a project."""
 
 import hashlib
 import json
@@ -157,6 +157,10 @@ class Source:
     data: bytes
     sha256: str
     name: str
+
+    @classmethod
+    def text(cls, data: bytes) -> "Source":
+        return cls(data, hashlib.sha256(data).hexdigest(), data.decode())
 
     @classmethod
     def image(cls, data: bytes) -> "Source":
@@ -323,14 +327,17 @@ def save_batch(
     polls: int = 600,
 ) -> list[Path]:
     result = _completed(submission, polls)
-    files = _files(result)
-    _freeze(output, previews, result, sinks)
+    files = _results(result, previews)
+    if isinstance(files[0][0], MediaFile):
+        _freeze(output, previews, result, sinks)
     directory = project / output.batch_id
     originals: list[Path] = []
     output.batch_size = len(files)
     for index, (file, position) in enumerate(files):
         data = file.download()
-        output.original_suffix = _suffix(data)
+        output.original_suffix = (
+            ".txt" if isinstance(file, TextResult) else _suffix(data)
+        )
         output.batch_index = index
         original = directory / f"{index}{output.original_suffix}"
         identity = ResultIdentity(
@@ -364,7 +371,18 @@ def _completed(submission: Submission, polls: int) -> Result:
     return _wait(submission, polls)
 
 
-def _files(result: Result) -> list[tuple[MediaFile, int]]:
+@dataclass(frozen=True)
+class TextResult:
+    node_id: str
+    text: str
+
+    def download(self) -> bytes:
+        return self.text.encode()
+
+
+def _results(
+    result: Result, previews: dict[str, str]
+) -> list[tuple[MediaFile | TextResult, int]]:
     if result.invalid_image_refs:
         raise ValueError(
             "ComfyUI returned an invalid output or temporary image reference"
@@ -372,11 +390,21 @@ def _files(result: Result) -> list[tuple[MediaFile, int]]:
     files = [file for file in result.files if file.ref.type != "input"]
     # Execution order varies across branches. Keep each node's own image order.
     files.sort(key=lambda file: file.node_id)
+    ordered: list[tuple[MediaFile | TextResult, int]] = []
+    if not files and previews:
+        for preview in sorted(previews.values()):
+            match result.outputs.get(preview, {}).get("text"):
+                case [str(text)] if text.strip():
+                    ordered.append((TextResult(preview, text), 0))
+                case _:
+                    raise CaptureError(
+                        f"Expected one nonblank text value from PreviewAny {preview}."
+                    )
+        return ordered
     if not files:
         raise ValueError("ComfyUI returned no output or temporary image files")
 
     positions: dict[str, int] = {}
-    ordered: list[tuple[MediaFile, int]] = []
     for file in files:
         position = positions.get(file.node_id, 0)
         ordered.append((file, position))
@@ -388,10 +416,14 @@ class ReplayMismatch(ValueError):
     pass
 
 
-def replay_image(
+def replay_output(
     submission: Submission, output: Output, identity: ResultIdentity | None
 ) -> bytes:
-    files = _files(_completed(submission, 600))
+    is_text = output.original_suffix.lower() == ".txt"
+    files = _results(
+        _completed(submission, 600),
+        text_previews(output, {"PreviewAny"}) if is_text else {},
+    )
     if len(files) != output.batch_size:
         raise ReplayMismatch(
             f"Expected {output.batch_size} images, received {len(files)}."
@@ -401,6 +433,8 @@ def replay_image(
         raise ReplayMismatch("The producing node or image position changed.")
     data = file.download()
     suffix = output.original_suffix.lower()
+    if isinstance(file, TextResult) and is_text:
+        return data
     if _suffix(data) != (".jpg" if suffix == ".jpeg" else suffix):
         raise ReplayMismatch(f"Expected {suffix} image data.")
     return data

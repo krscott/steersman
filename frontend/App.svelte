@@ -63,6 +63,7 @@
   let viewer = $state<HTMLDialogElement>()
   let index = $state(0)
   let browsing = $state<GalleryImage[]>([])
+  let kind = $state('')
   let search = $state('')
   let favorites = $state(false)
   let tag = $state('')
@@ -89,7 +90,7 @@
 
   const visible = $derived(images.filter(item =>
     batchId !== undefined ? item.batch_id === batchId :
-    (!favorites || item.favorite) && (!tag || item.tags.includes(tag)) &&
+    (!kind || item.kind === kind) && (!favorites || item.favorite) && (!tag || item.tags.includes(tag)) &&
     (!query || [item.name, batchLabel(item), item.seed, ...item.models, ...item.tags]
       .some(value => value?.toLowerCase().includes(query)) || item.inputs.toLowerCase().includes(inputQuery))))
 
@@ -127,6 +128,17 @@
     selected = []
     anchor = undefined
     selecting = false
+  }
+
+  async function follow(item: GalleryImage) {
+    if (!visible.includes(item)) {
+      kind = search = tag = ''
+      favorites = false
+      batchId = undefined
+    }
+    pick(item)
+    await tick()
+    grid?.querySelectorAll<HTMLButtonElement>('button.tile')[visible.indexOf(item)]?.focus()
   }
 
   function pick(item: GalleryImage) {
@@ -459,13 +471,16 @@
   <div class="gallery">
     <div class="heading">
       <h1>{name}</h1>
-      <p aria-live="polite">{visible.length} of {images.length} {images.length === 1 ? 'image' : 'images'}</p>
+      <p aria-live="polite">{visible.length} of {images.length} {images.length === 1 ? 'item' : 'items'}</p>
     </div>
     <div class="filters">
       {#if batchId !== undefined}
         <button disabled={saving || deleting} bind:this={backButton} onclick={() => showBatch()}>← Back to gallery</button>
         <span>Showing one batch</span>
       {:else}
+        <select aria-label="Media type" bind:value={kind}>
+          <option value="">All</option><option value="media">Images</option><option value="text">Text</option>
+        </select>
         <input type="search" aria-label="Search gallery" placeholder="Search gallery" bind:this={searchBox} bind:value={search} />
         <select aria-label="Filter by tag" bind:value={tag}>
           <option value="">All tags</option>
@@ -473,8 +488,8 @@
           {#each tags as label}<option value={label}>{label}</option>{/each}
         </select>
         <button aria-pressed={favorites} onclick={() => favorites = !favorites}>★ Favorites</button>
-        <button disabled={!search && !tag && !favorites} onclick={() => {
-          search = tag = ''
+        <button disabled={!kind && !search && !tag && !favorites} onclick={() => {
+          kind = search = tag = ''
           favorites = false
           searchBox?.focus()
         }}>Clear</button>
@@ -536,7 +551,7 @@
   {#if batchId !== undefined && !visible.length}
     <p role="status">No images remain in this batch.</p>
   {:else if images.length || pending}
-    {#if !visible.length && !pending}<p>No matching images. Clear filters to see all images.</p>{/if}
+    {#if !visible.length && !pending}<p>No matching items. Clear filters to see all items.</p>{/if}
     <div class="grid" bind:this={grid}>
       {#each Array(batchId === undefined ? pending : 0) as _, i}
         <div class="tile placeholder" aria-hidden="true">
@@ -608,8 +623,8 @@
       {/if}
     </dialog>
   {:else}
-    <h2>No tracked images</h2>
-    <p>Open a project with Steersman companion files for PNG, JPEG, GIF or WebP images.</p>
+    <h2>No tracked items</h2>
+    <p>Open a project with Steersman companion files for images or text.</p>
   {/if}
   </div>
   <aside tabindex="-1" class="details" aria-label="Image details" class:expanded>
@@ -626,18 +641,33 @@
               <button disabled={deleting} onclick={() => showBatch(item.batch_id)}>Show batch</button>
             {/if}
             <button disabled={busy || locked} onclick={() => generator?.copyFrom(item)}>Copy to Generator</button>
+            <button disabled={busy || locked || !item.original} onclick={() => generator?.useInput(item)}>Use as input</button>
+            {#each [
+              {label: 'Inputs', links: images.filter(other => item.dependencies.includes(other.name))},
+              {label: 'Used by', links: images.filter(other => other.dependencies.includes(item.name))}
+            ] as group}
+              {#if group.links.length}
+                <h3>{group.label}</h3>
+                {#each group.links as link}
+                  <button class="relation" disabled={locked} onclick={() => follow(link)}>
+                    <span><Picture {...link} /></span>
+                    <bdi>{link.name}{link.original ? '' : ' · Original missing'}</bdi>
+                  </button>
+                {/each}
+              {/if}
+            {/each}
             {#if item.replay}
               <span role="status">{replaying === item ? 'Replaying…' : 'Original missing'}</span>
-              <p>Replay runs whole batches to restore this image and missing source originals. Results may differ. Only replay trusted companions.</p>
+              <p>Replay runs whole batches to restore this item and missing source originals. Results may differ. Only replay trusted companions.</p>
               {#if !item.verified_position}<p>Only the batch position is known. The output node and file contents cannot be verified.</p>{/if}
               {#if review?.item === item}
                 {@const request = review}
                 {@const changed = request.pending.some(input => input.actual)}
                 <div class="review" role="alert">
-                  <strong>{changed ? 'Source bytes have changed' : 'Review source images'}</strong>
-                  <p>ComfyUI will receive entire files, including metadata. Only approve paths you trust.</p>
+                  <strong>{changed ? 'Source bytes have changed' : 'Review sources'}</strong>
+                  <p>ComfyUI may receive entire files, including metadata. Only approve paths you trust.</p>
                   {#each request.pending as input}
-                    <p>{input.restore ? 'Restore and upload' : 'Upload'} <code dir="ltr">{quoted(input.path)}</code> for <code dir="ltr">{quoted(input.field)}</code> in <code dir="ltr">{quoted(input.consumer)}</code></p>
+                    <p>{input.restore ? 'Restore and read' : 'Read'} <code dir="ltr">{quoted(input.path)}</code> for <code dir="ltr">{quoted(input.field)}</code> in <code dir="ltr">{quoted(input.consumer)}</code></p>
                     {#if input.actual}
                       <span>Recorded SHA-256</span><br/><code>{input.expected}</code><br/>
                       <span>Current SHA-256</span><br/><code>{input.actual}</code>
@@ -687,7 +717,7 @@
       {:else if hidden}
         <p>Selection includes hidden images. Clear filters or select one visible image.</p>
       {:else}
-        <p>{selected.length ? 'Select only one image to see its details.' : 'Select an image to see its details.'}</p>
+        <p>{selected.length ? 'Select only one item to see its details.' : 'Select an item to see its details.'}</p>
       {/if}
     </div>
   </aside>
@@ -715,6 +745,7 @@
   .heading { display: flex; gap: 1rem; justify-content: space-between; align-items: center; margin-bottom: 1.25rem }
   .heading p { flex: none; font-size: .85rem; margin: 0 }
   .heading h1 { font-size: 1.1rem; margin: 0 }
+  .relation { display: grid; grid-template-columns: 7rem 1fr; gap: .6rem; align-items: center; text-align: left; overflow-wrap: anywhere; width: 100% }
   .filters, form { display: flex; gap: .5rem; flex-wrap: wrap; margin-bottom: 1rem }
   .filters [role="status"] { align-self: center; flex-basis: 20ch; font-variant-numeric: tabular-nums }
   input, select { min-width: 0; box-sizing: border-box; font: inherit; color: inherit; background: #141619; border: 1px solid #48515c; border-radius: .5rem; padding: .6rem }

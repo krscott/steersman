@@ -17,7 +17,7 @@ from steersman.form import media_fields, read_form
 from steersman.model_files import MODEL_LOADERS, model_field, model_file
 from steersman.project import Entry, discover, revision
 from steersman.registry import ModelName
-from steersman.replay import open_parent, plan, read_image
+from steersman.replay import open_parent, plan, read_source
 
 
 def _regular(path: Path) -> os.stat_result:
@@ -89,7 +89,7 @@ def _reason(
     if not entry.preview:
         return "missing, stale or invalid preview"
     try:
-        image = read_image(path)
+        image = read_source(path)
         if image.sha256 != identity.sha256 or Path(image.name).suffix != (
             ".jpg" if path.suffix.lower() == ".jpeg" else path.suffix.lower()
         ):
@@ -98,7 +98,12 @@ def _reason(
             read_form(record.model_dump(by_alias=True))
         ):
             return "untracked media input"
-        inputs = plan(path, lambda _: record, set())[path].inputs
+        step = plan(path, lambda _: record, set())[path]
+        inputs = {
+            step.targets[key][0]: a for key, a in step.inputs.items() if not a.text
+        }
+        if any(a.text for a in step.inputs.values()):
+            return "text dependency"
         loaders = {
             key for key, node in output.prompt.items() if node.class_type == "LoadImage"
         }
@@ -108,7 +113,7 @@ def _reason(
             local = Path(source.path)
             if not local.is_relative_to(root):
                 return "external source"
-            image = read_image(local)
+            image = read_source(local)
             if (
                 image.sha256 != source.expected
                 or image.name != output.prompt[node].inputs["image"]
@@ -248,6 +253,8 @@ def collect(
         reason: str | None
         if not info:
             reason = "missing or nonregular Original"
+        elif path.suffix.lower() == ".txt":
+            reason = "text original"
         elif output.favorite:
             reason = "favorite"
         elif path in sources or (identity and identity.sha256 in source_hashes):
