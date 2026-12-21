@@ -70,6 +70,11 @@ class SourceMedia(_Record):
         return Path("/") / absolute.lstrip("/")
 
 
+class TextCapture(_Record):
+    submitted_prompt: dict[Text, PromptNode] = Field(min_length=1)
+    generated_text: dict[Text, Text] = Field(min_length=1)
+
+
 class Output(_Record):
     version: int = Field(ge=1, le=1)
     original_suffix: Annotated[str, AfterValidator(_media_suffix)] = Field(
@@ -84,8 +89,8 @@ class Output(_Record):
     )
     seed: Annotated[int, Field(ge=0)] | None
     prompt: dict[Text, PromptNode] = Field(min_length=1)
-    submitted_prompt: dict[Text, PromptNode] | None = Field(
-        default=None, min_length=1, exclude_if=lambda value: value is None
+    text_capture: TextCapture | None = Field(
+        default=None, exclude_if=lambda value: value is None
     )
     models: list[ModelReference]
     model_pins: list[ModelPin] = Field(

@@ -157,19 +157,21 @@ restore the verified backup to the original JSON name.
 
 ## Generated captions
 
-For new generations that use `TextGenerate`, connect output 0 directly to
+For new generations using an active `TextGenerate`, connect output 0 directly to
 one `PreviewAny` source as well as the text consumer. Steersman checks the
 wiring before submission. Each preview must return one nonblank string in
 its history `text` list. Missing or ambiguous text stops the whole batch
 before download. Check ComfyUI history for the completed images.
 
-Each companion retains the editable workflow, form values and original
-API graph in `extra.steersman_output.submitted_prompt`. Copy to Generator
-and Save to ComfyUI use those settings. Generating again runs the text
-generator again. Replay uses `prompt`, where the exact text replaces the
+Each companion retains the editable workflow and form values.
+`extra.steersman_output.text_capture` stores the submitted API graph
+(`submitted_prompt`) and exact strings by generator ID (`generated_text`).
+Copy to Generator and Save to ComfyUI use the submitted settings.
+Generating a new batch runs the text generator again. Replay uses `prompt`, where the exact text replaces the
 links and the generator and its preview are removed. Model pins cover the
-remaining execution. Disconnected loaders can still prevent garbage
-collection. Older records without a submitted prompt replay as recorded.
+remaining execution. Replay still requires all recorded source media,
+including caption inputs. Disconnected loaders can prevent garbage
+collection. Older records without a text capture replay as recorded.
 
 ## Replay
 

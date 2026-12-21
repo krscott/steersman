@@ -22,13 +22,19 @@ from steersman.companion import (
     Output,
     ResultIdentity,
     SourceMedia,
+    TextCapture,
     companion_path,
     parse_companion,
 )
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
 from steersman.form import Form, FormField, media_fields, read_form
-from steersman.model_files import output_classes, preflight, required_models
+from steersman.model_files import (
+    active_nodes,
+    output_classes,
+    preflight,
+    required_models,
+)
 
 type Exporter = Callable[[Document, Form | None, Document], Export]
 
@@ -181,11 +187,15 @@ class CaptureError(ValueError):
     pass
 
 
-def text_previews(output: Output) -> dict[str, str]:
+def text_previews(output: Output, sinks: set[str] | None) -> dict[str, str]:
     """Map each consumed TextGenerate output to its own history node."""
     generators = {
         key for key, node in output.prompt.items() if node.class_type == "TextGenerate"
     }
+    if not generators:
+        return {}
+    if sinks and (active := active_nodes(output, sinks)):
+        generators.intersection_update(active)
     used: set[str] = set()
     previews: dict[str, str] = {}
     for key, node in output.prompt.items():
@@ -225,7 +235,10 @@ def _freeze(
                     f"Expected one nonblank text value from PreviewAny {preview}. "
                     "Check ComfyUI history before submitting again."
                 )
-    output.submitted_prompt = output.prompt
+    output.text_capture = TextCapture(
+        submitted_prompt=output.prompt,
+        generated_text={key: replacements[key] for key in previews},
+    )
     output.prompt = {
         key: node.model_copy(deep=True)
         for key, node in output.prompt.items()
@@ -281,8 +294,8 @@ def generate(
         except ValueError:  # Different drives
             relative = str(path)
         recorded[key] = relative
-    previews = text_previews(output)
     sinks = resolved.sinks
+    previews = text_previews(output, sinks)
     if previews and sinks is None and models_dir is not None:
         sinks = output_classes(client.object_info())
     preflight(client, output, models_dir, replay=False, sinks=sinks)

@@ -2096,7 +2096,10 @@ def test_generated_caption(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> N
                 path.with_suffix(".json").read_bytes()
             ).extra.steersman_output
             assert output.resolved_inputs == {"idea": "winter"}
-            assert output.model_dump()["submitted_prompt"] == prompts[0]
+            assert output.model_dump()["text_capture"] == {
+                "submitted_prompt": prompts[0],
+                "generated_text": {"3": caption},
+            }
             assert output.prompt.keys() == {"9"}
             assert output.prompt["9"].inputs == {"text": caption}
         target.unlink()
@@ -2180,3 +2183,72 @@ def test_caption_requires_unique_preview(
             "example.json",
             lambda graph, form, values: Export(graph, expected_prompt, [], {}),
         )
+
+
+@pytest.mark.skipif(not Path("/proc/self/fd").is_dir(), reason="Linux model tree")
+def test_chained_captions_partial_batch(
+    server: Server,
+    expected_prompt: Document,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setenv("XDG_DATA_HOME", str(tmp_path))
+    client, script = server
+    expected_prompt.update(
+        {
+            "10": dict(class_type="TextGenerate", inputs={"clip": ["20", 0]}),
+            "11": dict(class_type="PreviewAny", inputs={"source": ["10", 0]}),
+            "12": dict(class_type="TextGenerate", inputs={"prompt": ["10", 0]}),
+            "13": dict(class_type="PreviewAny", inputs={"source": ["12", 0]}),
+            "9": dict(
+                class_type="Render", inputs={"text": ["12", 0], "clip": ["21", 0]}
+            ),
+            "14": dict(class_type="TextGenerate", inputs={}),
+            "15": dict(class_type="Encode", inputs={"text": ["14", 0]}),
+            "20": dict(
+                class_type="CLIPLoader", inputs={"clip_name": "caption.safetensors"}
+            ),
+            "21": dict(
+                class_type="CLIPLoader", inputs={"clip_name": "render.safetensors"}
+            ),
+        }
+    )
+    folder = tmp_path / "text_encoders"
+    folder.mkdir()
+    for name in ("render", "caption"):
+        (folder / f"{name}.safetensors").write_bytes(name.encode())
+    result = json.loads(history("output", "output"))
+    result["mine"]["outputs"].update(
+        {"11": {"text": [" first "]}, "13": {"text": [" second "]}}
+    )
+    sinks = {"Render", "PreviewAny"}
+    listing = "GET /comfy/models/text_encoders"
+    script.extend(
+        [
+            (GET, 200, WORKFLOW.read_bytes()),
+            (listing, 200, b'["caption.safetensors","render.safetensors"]'),
+            POST,
+            (HISTORY, 200, json.dumps(result).encode()),
+            view("output", image_bytes("PNG")),
+            view("output", b"invalid"),
+        ]
+    )
+    with pytest.raises(UnidentifiedImageError):
+        generate(
+            tmp_path,
+            client,
+            "example.json",
+            lambda graph, form, values: Export(graph, expected_prompt, [], {}, sinks),
+            models_dir=tmp_path,
+        )
+    (entry,) = discover(tmp_path).values()
+    output = entry.companion.extra.steersman_output
+    assert (output.batch_index, output.batch_size) == (0, 2)
+    assert output.text_capture and output.text_capture.generated_text == {
+        "10": " first ",
+        "12": " second ",
+    }
+    assert output.prompt["9"].inputs["text"] == " second "
+    assert [pin.model.name for pin in output.model_pins] == ["render.safetensors"]
+    script.append((listing, 200, b'["render.safetensors"]'))
+    preflight(client, output, tmp_path, replay=True, sinks=sinks)

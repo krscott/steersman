@@ -167,7 +167,10 @@ def _settings(
 ) -> str:
     # A changed selector can add or remove its dotted child inputs.
     nodes: dict[str, tuple[str, Document]] = {}
-    for key, node in (output.submitted_prompt or output.prompt).items():
+    prompt = (
+        output.text_capture.submitted_prompt if output.text_capture else output.prompt
+    )
+    for key, node in prompt.items():
         names = changes.get(key, {})
         inputs = {
             name: value
@@ -832,7 +835,7 @@ def create_app(
                     422, "Choose a local image for each media field. Nothing submitted."
                 )
             try:
-                previews = text_previews(output)
+                previews = text_previews(output, resolved.sinks)
             except CaptureError as error:
                 raise HTTPException(422, f"{error} Nothing submitted.") from None
             check_models(output, replay=False, sinks=resolved.sinks)

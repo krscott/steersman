@@ -86,21 +86,15 @@ def output_classes(catalog: Document) -> set[str]:
     }
 
 
-def required_models(output: Output, sinks: set[str]) -> list[ModelName]:
-    # ComfyUI executes only ancestors of output nodes. Disconnected loaders
-    # can refer to files that are no longer installed.
+def active_nodes(output: Output, sinks: set[str]) -> list[str]:
+    """ComfyUI executes only output nodes and their ancestors."""
     pending = [key for key, node in output.prompt.items() if node.class_type in sinks]
-    if not pending:
-        raise ModelError(
-            "Cannot determine required models. Check installed ComfyUI output nodes and /object_info."
-        )
-    seen: set[str] = set()
-    names: dict[ModelName, None] = {}
+    seen: dict[str, None] = {}
     while pending:
         key = pending.pop()
         if key in seen or key not in output.prompt:
             continue
-        seen.add(key)
+        seen[key] = None
         node = output.prompt[key]
         for value in node.inputs.values():
             if (
@@ -110,6 +104,18 @@ def required_models(output: Output, sinks: set[str]) -> list[ModelName]:
                 and type(value[1]) is int
             ):
                 pending.append(value[0])
+    return list(seen)
+
+
+def required_models(output: Output, sinks: set[str]) -> list[ModelName]:
+    active = active_nodes(output, sinks)
+    if not active:
+        raise ModelError(
+            "Cannot determine required models. Check installed ComfyUI output nodes and /object_info."
+        )
+    names: dict[ModelName, None] = {}
+    for key in active:
+        node = output.prompt[key]
         if spec := MODEL_LOADERS.get(node.class_type):
             for field in spec[1:]:
                 value = node.inputs.get(field)
