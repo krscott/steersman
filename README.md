@@ -148,7 +148,8 @@ Existing PNGs are validated and hashed, never rewritten. Missing originals
 have no checksum. No model pins are inferred.
 
 Each replacement leaves a byte-for-byte `name.json.bak` beside `name.json`.
-Keep backups private. An existing backup blocks conversion. After interruption,
+The filesystem must support hard links. Keep backups private. An existing
+backup blocks conversion. After interruption,
 check the reported file and compare any backup with the unconverted JSON
 before moving the backup aside and repeating the dry run. Completed upgrades
 are skipped. To undo one, stop the server, move its native JSON aside and

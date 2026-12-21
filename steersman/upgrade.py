@@ -4,6 +4,8 @@ import hashlib
 import os
 import secrets
 import stat
+from collections.abc import Generator
+from contextlib import contextmanager, suppress
 from dataclasses import dataclass
 from io import BytesIO
 from pathlib import Path
@@ -12,7 +14,7 @@ from PIL import Image
 
 from steersman.companion import decode_json
 from steersman.legacy import convert
-from steersman.project import PREVIEW_CACHE, TRASH, revision
+from steersman.project import IMAGE_SUFFIXES, PREVIEW_CACHE, TRASH, revision
 from steersman.replay import open_parent
 
 
@@ -32,6 +34,22 @@ def _read(parent: int, name: str, info: os.stat_result) -> bytes:
         if revision(os.fstat(fd)) != revision(info):
             raise ValueError("file changed during scan")
         return stream.read()
+
+
+@contextmanager
+def _stage(parent: int, data: bytes, mode: int = 0o600) -> Generator[str]:
+    name = f".steersman-{secrets.token_hex(16)}.tmp"
+    fd = os.open(name, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600, dir_fd=parent)
+    try:
+        with os.fdopen(fd, "wb") as stream:
+            stream.write(data)
+            stream.flush()
+            os.fchmod(fd, mode)
+            os.fsync(fd)
+        yield name
+    finally:
+        with suppress(FileNotFoundError):
+            os.unlink(name, dir_fd=parent)
 
 
 @dataclass(frozen=True)
@@ -63,30 +81,29 @@ class _Change:
     def apply(self) -> None:
         with open_parent(self.path) as parent:
             self.check(parent)
-            temp = f".steersman-{secrets.token_hex(16)}.tmp"
-            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
-            fd = os.open(temp, flags, 0o600, dir_fd=parent)
-            try:
-                with os.fdopen(fd, "wb") as stream:
-                    stream.write(self.new)
-                    stream.flush()
-                    os.fsync(fd)
-                backup = os.open(self.backup, flags, 0o600, dir_fd=parent)
-                with os.fdopen(backup, "wb") as stream:
-                    stream.write(self.old)
-                    stream.flush()
-                    os.fsync(backup)
+            with _stage(parent, self.new, self.metadata.st_mode & 0o777) as temp:
+                with _stage(parent, self.old) as saved:
+                    # Publish only the complete backup, without replacing anything.
+                    os.link(
+                        saved,
+                        self.backup,
+                        src_dir_fd=parent,
+                        dst_dir_fd=parent,
+                        follow_symlinks=False,
+                    )
+                directory = os.open(".", os.O_RDONLY | os.O_DIRECTORY, dir_fd=parent)
+                try:
+                    os.fsync(directory)
+                    for name, expected in [(self.backup, self.old), (temp, self.new)]:
+                        info = _info(parent, name)
+                        if not info or _read(parent, name, info) != expected:
+                            raise ValueError("staged file changed")
                     self.check(parent)
-                    if revision(_info(parent, self.backup)) != revision(
-                        os.fstat(backup)
-                    ):
-                        raise ValueError("backup changed during upgrade")
                     os.replace(
                         temp, self.path.name, src_dir_fd=parent, dst_dir_fd=parent
                     )
-            except BaseException:
-                os.unlink(temp, dir_fd=parent)
-                raise
+                finally:
+                    os.close(directory)
 
 
 def _inspect(path: Path) -> _Change | None:
@@ -108,6 +125,8 @@ def _inspect(path: Path) -> _Change | None:
             or "steersman_output" in extra
         ):
             return None
+        if not os.access(path.name, os.W_OK, dir_fd=parent, follow_symlinks=False):
+            raise ValueError("check companion write permissions")
         image_name = path.stem + ".png"
         image = _info(parent, image_name)
         digest = None
@@ -157,6 +176,11 @@ def upgrade(root: Path, apply: str | None) -> None:
 
     for directory, dirs, files in root.walk(on_error=failed):
         dirs[:] = sorted(set(dirs) - reserved)
+        conflicts = {
+            Path(n).stem
+            for n in files
+            if Path(n).suffix.lower() in IMAGE_SUFFIXES and Path(n).suffix != ".png"
+        }
         for name in sorted(files):
             path = directory / name
             if path.suffix != ".json":
@@ -164,6 +188,8 @@ def upgrade(root: Path, apply: str | None) -> None:
             label = ascii(str(path.relative_to(root)))
             try:
                 change = _inspect(path)
+                if change and path.stem in conflicts:
+                    raise ValueError("check for other images with the same stem")
             except (OSError, ValueError) as error:
                 reason = error.strerror if isinstance(error, OSError) else str(error)
                 print(f"Skip {label}: {reason}")
@@ -173,7 +199,7 @@ def upgrade(root: Path, apply: str | None) -> None:
             changes[path] = change.fingerprint()
             token.update(changes[path])
             print(f"Would upgrade {label} (backup {ascii(change.backup)})")
-    print(f"{len(changes)} companions selected")
+    print(f"{len(changes)} companion{'s' if len(changes)!=1 else ''} selected")
     if apply is None:
         if changes:
             print(f"Dry run. Repeat with --apply {token.hexdigest()}")

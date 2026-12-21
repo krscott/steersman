@@ -15,10 +15,10 @@ from steersman.companion import (
     PromptNode,
     ResultIdentity,
     Text,
-    Workflow04,
 )
 from steersman.form import Form, FormField, read_form
 from steersman.generation import record_companion
+from steersman.registry import ModelName
 
 
 class _Request(BaseModel):
@@ -107,6 +107,7 @@ class _Generation(BaseModel):
                 or f"{folder}/{name}" not in self.model_files
             ):
                 raise ValueError("Legacy model list disagrees with loader")
+            ModelName(folder=folder, name=name)
         sampler = prompt["3"].inputs
         latent = prompt["5"].inputs
         if (
@@ -178,7 +179,11 @@ def _check_graph(graph: dict[str, Any], output: Output) -> None:
     for key, node in nodes.items():
         step = output.prompt[key]
         if (
-            node["type"] != step.class_type
+            step.model_extra
+            or node["type"] != step.class_type
+            or "widgets_values_form" in node
+            or node["properties"].get("Node name for S&R", step.class_type)
+            != step.class_type
             or node["mode"] != 0
             or not isinstance(node.get("widgets_values", []), list)
         ):
@@ -192,13 +197,19 @@ def _check_graph(graph: dict[str, Any], output: Output) -> None:
         )
         if inputs.pop("control", "fixed") != "fixed":
             raise ValueError
-        if any(isinstance(v, (dict, list)) for v in inputs.values()):
+        if step.class_type not in {
+            "KSampler",
+            "EmptyLatentImage",
+            "EmptyFlux2LatentImage",
+        } and any(not isinstance(v, str) for v in inputs.values()):
             raise ValueError
         expected = edges.get(key, {})
         sockets = node.get("inputs", [])
         if [socket["name"] for socket in sockets] != list(expected):
             raise ValueError
         for index, socket in enumerate(sockets):
+            if type(socket["link"]) is not int:
+                raise ValueError
             row = links.pop(socket["link"])
             if (
                 row[3:5] != [node["id"], index]
@@ -218,6 +229,10 @@ def convert(graph: Object, digest: str | None, size: tuple[int, int] | None) -> 
     extra = graph["extra"]
     if not isinstance(extra, dict) or extra.keys() - {"generation", "ds"}:
         raise ValueError
+    if "ds" in extra:
+        viewport = extra["ds"]
+        if not isinstance(viewport, dict) or viewport.keys() - {"offset", "scale"}:
+            raise ValueError
     raw = extra.pop("generation")
     if not isinstance(raw, dict):
         raise ValueError
@@ -249,7 +264,8 @@ def convert(graph: Object, digest: str | None, size: tuple[int, int] | None) -> 
         else None
     )
     data = record_companion(graph, output, identity)
-    Workflow04.model_validate_json(data)
+    if graph["version"] != 0.4:
+        raise ValueError
     read_form(graph)
     _check_graph(cast(dict[str, Any], graph), output)
     return data

@@ -1933,8 +1933,21 @@ def test_upgrade_skips(
 ) -> None:
     graph = legacy_graph()
     raw = json.dumps(graph).encode()
-    for name in ["blocked", "linked", "damaged", "valid"]:
+    for name in ["blocked", "linked", "damaged", "valid", "ambiguous"]:
         (tmp_path / f"{name}.json").write_bytes(raw)
+    (tmp_path / "ambiguous.PNG").write_bytes(image_bytes("PNG", (512, 512)))
+    for key, value in [
+        ("widgets_values_form", ["seed"]),
+        ("properties", {"Node name for S&R": "SaveImage"}),
+    ]:
+        altered = legacy_graph()
+        altered["nodes"][0][key] = value
+        (tmp_path / f"{key}.json").write_text(json.dumps(altered))
+    altered = legacy_graph()
+    altered["extra"]["generation"]["api_prompt"]["3"]["_meta"] = {
+        "private": "private-value"
+    }
+    (tmp_path / "extension.json").write_text(json.dumps(altered))
     (tmp_path / "blocked.json.bak").write_bytes(b"keep")
     (tmp_path / "linked.png").symlink_to(tmp_path / "missing.png")
     (tmp_path / "alias.json").symlink_to(tmp_path / "valid.json")
@@ -1950,7 +1963,7 @@ def test_upgrade_skips(
     monkeypatch.setattr(sys, "argv", args)
     main()
     report = capsys.readouterr().out
-    assert "1 companions selected" in report and "private-value" not in report
+    assert "1 companion selected" in report and "private-value" not in report
     token = report.split()[-1]
     target = tmp_path / "valid.json"
     target.write_bytes(raw + b" ")
