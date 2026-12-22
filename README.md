@@ -125,7 +125,7 @@ values. Without a form, Generate runs the saved settings. Refresh reloads
 the list and discards edits.
 
 Seed fields have a **Random** checkbox. When checked, each Generate picks a
-seed below 2³² and shows it in the field. Uncheck it to reuse or enter a seed.
+seed below 2³¹ and shows it in the field. Uncheck it to reuse or enter a seed.
 Random starts on for saved workflows and off after **Copy to Generator**.
 Map seed fields to inputs that accept that range.
 

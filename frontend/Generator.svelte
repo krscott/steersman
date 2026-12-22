@@ -161,13 +161,11 @@
     error = ''
     saved = ''
     loadingError = false
-    // Fits common seed widgets, including those limited to 32 bits.
-    if (action === 'generate') for (const field of workflow.fields) if (field.random) field.value = String(crypto.getRandomValues(new Uint32Array(1))[0])
-    const values = Object.fromEntries(workflow.fields.map(field => [field.key, field.value]))
+    const values = () => Object.fromEntries(workflow!.fields.map(field => [field.key, field.value]))
     if (action === 'save') {
       pending = 'Saving workflow…'
       try {
-        const path = await post<string>(action, workflow, values)
+        const path = await post<string>(action, workflow, values())
         selectSaved(path)
         saved = 'Saved ' + path + ' to ComfyUI'
       } catch {
@@ -208,12 +206,15 @@
     } finally {
       pending = ''
     }
-    const size = Number(workflow.batch_key === null ? workflow.batch_size : values[workflow.batch_key])
+    // Below 2³¹, which fits seed widgets with signed or unsigned 32-bit limits.
+    for (const field of workflow.fields) if (field.random) field.value = String(crypto.getRandomValues(new Uint32Array(1))[0] >>> 1)
+    const submitted = values()
+    const size = Number(workflow.batch_key === null ? workflow.batch_size : submitted[workflow.batch_key])
     const count = Number.isInteger(size) && size > 0 && size <= 32 ? size : 1
     pending = count === 1 ? 'Generating…' : `Generating ${count} items…`
     onPending(count)
     try {
-      const results = await post<GalleryImage[]>(action, workflow, values, Object.fromEntries(uploads))
+      const results = await post<GalleryImage[]>(action, workflow, submitted, Object.fromEntries(uploads))
       onSaved(results)
       saved = results.length === 1 ? 'Saved 1 item' : `Saved ${results.length} items`
     } catch {

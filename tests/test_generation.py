@@ -919,6 +919,15 @@ def test_generator(
     asyncio.run(check())
 
 
+@pytest.mark.parametrize("target", ["crop", "upscale_method"])
+def test_seed_requires_int_widget(catalog: dict[str, Any], target: str) -> None:
+    graph = json.loads(WORKFLOW.read_bytes())
+    fields = [dict(key="Seed", kind="seed", node_id=7, input=target)]
+    graph["extra"]["steersman"] = dict(version=1, fields=fields)
+    with pytest.raises(ValueError, match="form target and kind"):
+        export_with_catalog(catalog, graph, read_form(graph), {})
+
+
 def test_seed_field(
     server: Server,
     tmp_path: Path,
