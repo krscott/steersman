@@ -127,6 +127,7 @@ the list and discards edits.
 Seed fields have a **Random** checkbox. When checked, each Generate picks a
 seed below 2³² and shows it in the field. Uncheck it to reuse or enter a seed.
 Random starts on for saved workflows and off after **Copy to Generator**.
+Map seed fields to inputs that accept that range.
 
 Select a trusted gallery image and choose **Copy to Generator** to replace the
 current form with its companion’s workflow and resolved settings. This needs
@@ -529,8 +530,7 @@ pair of node ID and nonblank input name. All four properties are required.
 Unknown properties inside the annotation are errors. Integer and string IDs
 such as `7` and `"7"` identify the same node. Each target must match exactly
 one top-level node and cannot override a socket marked as linked.
-A `seed` targets an integer input. Over HTTP, a blank seed value selects a
-random seed. Python callers pass an integer.
+A `seed` is an integer that the Generator can randomize.
 
 The mapping names a ComfyUI input. A widget such as width may be absent from
 the saved socket list. Reading the form never guesses widget order from

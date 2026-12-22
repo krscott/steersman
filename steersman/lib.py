@@ -311,15 +311,9 @@ def _format(value: JsonValue) -> str:
     return value if isinstance(value, str) else json.dumps(value, allow_nan=False)
 
 
-# Fits common seed widgets, including those limited to 32 bits.
-RANDOM_SEEDS = 2**32
-
-
 def _parse(field: Field, value: str) -> JsonValue:
     if field.kind in ("text", "media"):
         return value
-    if field.kind == "seed" and not value.strip():
-        return secrets.randbelow(RANDOM_SEEDS)
     try:
         if field.kind == "boolean":
             if value in ("true", "false"):

@@ -161,9 +161,9 @@
     error = ''
     saved = ''
     loadingError = false
+    // Fits common seed widgets, including those limited to 32 bits.
+    if (action === 'generate') for (const field of workflow.fields) if (field.random) field.value = String(crypto.getRandomValues(new Uint32Array(1))[0])
     const values = Object.fromEntries(workflow.fields.map(field => [field.key, field.value]))
-    // Steersman picks a random seed for a blank value.
-    const generated = Object.fromEntries(workflow.fields.map(field => [field.key, field.random ? '' : field.value]))
     if (action === 'save') {
       pending = 'Saving workflow…'
       try {
@@ -213,10 +213,8 @@
     pending = count === 1 ? 'Generating…' : `Generating ${count} items…`
     onPending(count)
     try {
-      const results = await post<GalleryImage[]>(action, workflow, generated, Object.fromEntries(uploads))
+      const results = await post<GalleryImage[]>(action, workflow, values, Object.fromEntries(uploads))
       onSaved(results)
-      const used = results.length ? JSON.parse(results[0].inputs) : {}
-      for (const field of workflow.fields) if (field.random && Number.isInteger(used[field.key])) field.value = String(used[field.key])
       saved = results.length === 1 ? 'Saved 1 item' : `Saved ${results.length} items`
     } catch {
       error ||= 'Connection lost. Check ComfyUI history and reload the gallery for saved results before submitting again.'
@@ -257,14 +255,15 @@
     {:else if copied}
       <p>Copied from {copied}. Generate creates a new batch.</p>
     {/if}
-    {#each workflow.fields as field (field)}
+    {#each workflow.fields as field, i (field)}
       {#if field.kind === 'seed'}
       <div class="seed">
-        <label>{field.key}
-          <input type="text" inputmode="numeric" disabled={field.random} bind:value={field.value} />
-          {#if field.random}<small>Each Generate picks a new seed and shows it here.</small>{/if}
-        </label>
-        <label class="random"><input type="checkbox" bind:checked={field.random} /> Random</label>
+        <div class="head">
+          <label for="seed-{i}">{field.key}</label>
+          <label class="random"><input type="checkbox" aria-label={'Random ' + field.key} bind:checked={field.random} /> Random</label>
+        </div>
+        <input id="seed-{i}" type="text" inputmode="numeric" readonly={field.random} bind:value={field.value} />
+        {#if field.random}<small>Each Generate picks a new seed and shows it here.</small>{/if}
       </div>
       {:else}
       <label>{field.key}
@@ -321,9 +320,11 @@
   input, textarea, select { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; font-size: .95rem; color: inherit; background: #191c20; border: 1px solid #555e67; padding: .6rem; border-radius: .4rem }
   small { overflow-wrap: anywhere }
   textarea { resize: vertical }
-  .seed { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: .75rem }
-  .random { display: flex; align-items: center; gap: .35rem; white-space: nowrap; margin-top: 1.9rem }
+  .seed { display: grid; gap: .35rem; min-width: 0 }
+  .head { display: flex; justify-content: space-between; align-items: center; gap: .5rem }
+  .random { display: flex; align-items: center; gap: .35rem; white-space: nowrap }
   .random input { width: auto }
+  input[readonly] { color: #9aa3ad }
   .run { background: #93dbcc; color: #141619; font-weight: 600; width: 100% }
   .run:hover:enabled { background: #a7efdf }
   [role=alert] { color: #ffcf89 }

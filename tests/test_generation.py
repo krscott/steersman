@@ -919,7 +919,7 @@ def test_generator(
     asyncio.run(check())
 
 
-def test_random_seed(
+def test_seed_field(
     server: Server,
     tmp_path: Path,
     expected_prompt: Document,
@@ -928,13 +928,6 @@ def test_random_seed(
     tmp_path_factory: pytest.TempPathFactory,
 ) -> None:
     monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
-    draws: list[int] = []
-
-    def randbelow(limit: int) -> int:
-        draws.append(limit)
-        return 7
-
-    monkeypatch.setattr("steersman.lib.secrets.randbelow", randbelow)
     client, script = server
     graph = json.loads(WORKFLOW.read_bytes())
     graph["extra"]["steersman"] = dict(
@@ -946,6 +939,8 @@ def test_random_seed(
     info = (INFO, 200, json.dumps(catalog).encode())
     script.extend(
         [
+            workflow,
+            info,
             workflow,
             info,
             workflow,
@@ -968,17 +963,19 @@ def test_random_seed(
             form = (await app.get("/api/form?path=example.json")).json()
             assert form["fields"] == [dict(key="Seed", kind="seed", value="16711680")]
             job = dict(path=form["path"], revision=form["revision"])
-            bad = await app.post("/api/generate", json=dict(job, values={"Seed": "x"}))
-            assert bad.status_code == 422 and "Seed (seed)" in bad.text
+            for bad in ("x", " "):
+                rejected = await app.post(
+                    "/api/generate", json=dict(job, values={"Seed": bad})
+                )
+                assert rejected.status_code == 422 and "Seed (seed)" in rejected.text
             response = await app.post(
-                "/api/generate", json=dict(job, values={"Seed": " "})
+                "/api/generate", json=dict(job, values={"Seed": "7"})
             )
             assert response.status_code == 200, response.text
             (item,) = response.json()
             assert json.loads(item["inputs"]) == {"Seed": 7}
 
     asyncio.run(check())
-    assert draws == [2**32]
 
 
 @pytest.mark.parametrize("failure", ["timeout", "disconnect", 408, 502, 504])
