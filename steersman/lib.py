@@ -127,7 +127,7 @@ class WorkflowForm(BaseModel):
     path: str
     revision: str
     fields: list[Field]
-    presets: list[Preset] = []
+    presets: list[Preset]
     batch_size: str | None = None
     batch_key: str | None = None
     matched: str | None = None

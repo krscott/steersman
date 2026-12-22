@@ -61,6 +61,8 @@ class Form(BaseModel):
             if preset.key in keys:
                 raise ValueError(f"Duplicate key {preset.key!r}")
             keys.add(preset.key)
+            if len(set(preset.fields)) != len(preset.fields):
+                raise ValueError(f"Preset {preset.key!r} repeats a field")
             for key in preset.fields:
                 member = by_key.get(key)
                 if member is None or member.kind != "integer":

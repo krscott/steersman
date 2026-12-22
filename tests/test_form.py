@@ -142,7 +142,7 @@ def test_presets(graph: dict[str, Any], sizes: list[dict[str, Any]]) -> None:
     [
         (dict(key="Width"), "Duplicate key"),
         (dict(fields=["Width", "Depth"]), "needs an integer field 'Depth'"),
-        (dict(fields=["Width", "Width"]), "more than one preset"),
+        (dict(fields=["Width", "Width"]), "repeats a field"),
         (dict(options=[[1024]]), "one value per field"),
         (dict(options=[[1024, "tall"]]), "options"),
         (dict(options=[[1024, True]]), "options"),
