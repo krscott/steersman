@@ -495,19 +495,15 @@ def create_app(
     keepalive = os.getenv("STEERSMAN_COMFY_KEEPALIVE") == "1"
 
     @app.get("/api/workflows")
-    def list_workflows(response: Response) -> list[str]:
-        paths = workflows()
-        if keepalive:
-            response.headers["X-Steersman-Keepalive"] = "1"
-        return paths
-
-    def workflows() -> list[str]:
+    def workflows(response: Response) -> list[str]:
         nonlocal index
         fresh: dict[str, tuple[bytes, bytes] | None] = {}
         index = fresh
         try:
             for path in client.workflows():
                 fresh.setdefault(path, None)
+            if keepalive:
+                response.headers["X-Steersman-Keepalive"] = "1"
             return sorted(fresh)
         except (httpx.HTTPError, ValueError):
             raise HTTPException(
@@ -515,8 +511,8 @@ def create_app(
             ) from None
 
     @app.get("/api/compatible")
-    def compatible(kind: str) -> dict[str, list[str] | None]:
-        paths = workflows()
+    def compatible(kind: str, response: Response) -> dict[str, list[str] | None]:
+        paths = workflows(response)
         try:
             catalog = client.object_info()
         except (httpx.HTTPError, ValueError):

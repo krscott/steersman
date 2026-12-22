@@ -75,6 +75,7 @@
         if (!response.ok) throw new Error()
         text = new TextDecoder('utf-8', {ignoreBOM: true}).decode(await response.arrayBuffer())
       }
+      keepalive = false
       const fields = await request<Record<string, string[] | null>>('/api/compatible?kind=' + item.kind)
       paths = Object.keys(fields)
       for (const [path, keys] of Object.entries(fields)) {
@@ -109,16 +110,14 @@
     const interval = 3 * 60 * 1000
     let timer = setTimeout(ping, interval)
     let stopped = false
+    let failed = false
     async function ping() {
-      try {
-        const response = await fetch('/api/keepalive', {
-          method: 'POST', headers: {'X-Steersman': 'keepalive'}, redirect: 'error',
-        })
-        if (response.ok && !stopped) timer = setTimeout(ping, interval)
-        else if (!stopped) keepalive = false
-      } catch {
-        if (!stopped) keepalive = false
-      }
+      const response = await fetch('/api/keepalive', {
+        method: 'POST', headers: {'X-Steersman': 'keepalive'}, redirect: 'error',
+      }).catch(() => undefined)
+      if (stopped || (failed && !response?.ok)) return
+      failed = !response?.ok
+      timer = setTimeout(ping, interval)
     }
     return () => {
       stopped = true
@@ -158,6 +157,7 @@
         name = ''
       } else {
         paths = []
+        keepalive = false
         paths = await request<string[]>('/api/workflows')
       }
     } catch {
