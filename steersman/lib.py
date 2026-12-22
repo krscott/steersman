@@ -55,6 +55,7 @@ from steersman.generation import (
 )
 from steersman.model_files import ModelError, preflight
 from steersman.project import IMAGE_SUFFIXES, Entry, discover
+from steersman.proxy import ExternalOrigin, https_origin
 from steersman.replay import Approval, authorized_source, plan, read_source
 
 STATIC = Path(__file__).with_name("static")
@@ -413,7 +414,11 @@ def _check_target(directory: Path, path: Path, digest: bytes) -> bytes:
 
 
 def create_app(
-    directory: Path, client: ComfyUI, *, models_dir: Path | None = None
+    directory: Path,
+    client: ComfyUI,
+    *,
+    models_dir: Path | None = None,
+    external_origin: str | None = None,
 ) -> FastAPI:
     directory = directory.resolve(strict=True)
     # Project reads can run during writes. Publish each transfer as one change.
@@ -432,7 +437,10 @@ def create_app(
                 )
 
     app = FastAPI(openapi_url=None, lifespan=lifespan)
-    app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
+    if external_origin is None:
+        app.add_middleware(TrustedHostMiddleware, allowed_hosts=["127.0.0.1"])
+    else:
+        app.add_middleware(ExternalOrigin, origin=https_origin(external_origin))
     files: dict[str, tuple[Path, os.stat_result]] = {}
 
     sources: dict[str, tuple[deletion.Target, GalleryImage]] = {}

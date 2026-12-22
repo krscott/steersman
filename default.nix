@@ -13,6 +13,7 @@
   pydantic,
   uvicorn,
   setuptools,
+  starlette,
 }:
 let
   wheel = fetchurl {
@@ -58,6 +59,7 @@ buildPythonPackage {
     httpx
     pillow
     pydantic
+    starlette
     uvicorn
   ];
 

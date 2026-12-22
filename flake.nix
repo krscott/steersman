@@ -108,5 +108,8 @@
 
         formatter = pkgs.nixfmt;
       }
-    );
+    )
+    // {
+      homeManagerModules.default = import ./home-manager.nix self;
+    };
 }
