@@ -9,7 +9,7 @@ nix build
 
 Run `steersman [directory]` with no argument to use the current directory.
 Open the printed `http://127.0.0.1:…` URL in your browser. The server chooses
-a free port. Ctrl+C waits for active requests, including generation, to finish. It is intended for one user on
+a free port unless you specify `--port 8189`. Ctrl+C waits for active requests, including generation, to finish. It is intended for one user on
 a trusted machine. Other local users can reach the server.
 
 Steersman scans the project at startup. Restart to pick up external changes. The gallery
@@ -76,6 +76,42 @@ before running GC. Each output’s folder mirrors its project paths. Recover
 files manually to their corresponding locations without overwriting existing
 files. Later servers ignore old folders and never empty them. After Undo,
 reopen the project before GC to refresh preview timestamps.
+
+## Home Manager
+
+On Linux, import the flake module to run a dedicated project as a systemd
+user service. It creates the project directory and installs the regular CLI
+for other projects.
+
+```nix
+{ config, inputs, ... }:
+{
+  imports = [ inputs.steersman.homeManagerModules.default ];
+  services.steersman = {
+    enable = true;
+    projectDirectory = "${config.home.homeDirectory}/Pictures/Steersman";
+    port = 8189;
+    # Optional, for a local ComfyUI models tree:
+    # modelsDirectory = "${config.home.homeDirectory}/models";
+  };
+}
+```
+
+Open `http://127.0.0.1:8189`. For remote access, set `externalOrigin`
+(CLI `--external-origin`) to an exact HTTPS origin such as
+`https://gallery.example:8448`, without a trailing slash. The server still
+binds to loopback but now accepts only that external Host, including its
+nondefault port. Use a trusted reverse proxy that terminates HTTPS, preserves
+Host and Origin, and restricts access. Forwarded headers are ignored.
+**Everyone with access can generate and delete outputs.** The origin check
+does not authenticate users. External requests can contain up to 144 MiB,
+including the base64 encoding of uploaded images.
+
+Home Manager leaves the running service on its current version. Wait for
+jobs to finish and restore any items you want from Trash before stopping or
+restarting the service or rebooting. Graceful shutdown permanently empties this session’s Trash.
+Run `systemctl --user restart steersman` to load updates or rescan external
+edits. Check `journalctl --user -u steersman -b` for startup errors.
 
 ## Generator
 

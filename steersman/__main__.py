@@ -25,6 +25,13 @@ def main() -> None:
         default=DEFAULT_URL,
         help=f"Trusted ComfyUI server (default {DEFAULT_URL})",
     )
+    parser.add_argument(
+        "--port", type=int, help="Loopback port (default: choose a free port)"
+    )
+    parser.add_argument(
+        "--external-origin",
+        help="Accept only this HTTPS origin via a trusted proxy that preserves Host",
+    )
     parser.add_argument("--models-dir", help="Authoritative ComfyUI models tree")
     parser.add_argument(
         "--download-model",
@@ -52,6 +59,12 @@ def main() -> None:
         "--apply", metavar="TOKEN", help="Apply a reviewed --gc or --upgrade dry run"
     )
     args = parser.parse_args()
+    if args.port is not None and not 1 <= args.port <= 65535:
+        parser.error("--port must be between 1 and 65535")
+    if (args.port is not None or args.external_origin is not None) and (
+        args.gc or args.upgrade or args.download_model
+    ):
+        parser.error("--port and --external-origin are server options")
     filters = [n for n in (args.older_than_days, args.budget_bytes) if n is not None]
     if args.gc or args.upgrade:
         if args.upgrade and (
@@ -127,10 +140,16 @@ def main() -> None:
     try:
         with connect(args.comfy_url) as client:
             uvicorn.run(
-                create_app(directory, client, models_dir=models_dir),
+                create_app(
+                    directory,
+                    client,
+                    models_dir=models_dir,
+                    external_origin=args.external_origin,
+                ),
                 headers=[("Content-Security-Policy", "frame-ancestors 'none'")],
                 host="127.0.0.1",
-                port=0,
+                port=args.port or 0,
+                proxy_headers=False,
                 access_log=False,
                 workers=1,
             )
