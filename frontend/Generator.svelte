@@ -265,15 +265,16 @@
       {@const preset = workflow.presets.find(p => p.fields.includes(field.key))}
       {#if preset}
         {#if preset.fields[0] === field.key}
-          {@const current = presetFields(preset).map(f => f.value)}
+          {@const members = presetFields(preset)}
+          {@const current = members.map(f => f.value)}
           {@const chosen = preset.options.findIndex(option => option.every((value, j) => value === current[j]))}
           <label>{preset.key}
-            <select onchange={event => {
+            <select value={String(chosen)} onchange={event => {
               const option = preset.options[Number(event.currentTarget.value)]
-              if (option) presetFields(preset).forEach((f, j) => f.value = option[j])
+              if (option) members.forEach((f, j) => f.value = option[j])
             }}>
-              {#if chosen < 0}<option value="-1" selected>{current.join(' × ')} (current)</option>{/if}
-              {#each preset.options as option, j}<option value={String(j)} selected={j === chosen}>{option.join(' × ')}</option>{/each}
+              {#if chosen < 0}<option value="-1">{current.join(' × ')} (current)</option>{/if}
+              {#each preset.options as option, j}<option value={String(j)}>{option.join(' × ')}</option>{/each}
             </select>
           </label>
         {/if}

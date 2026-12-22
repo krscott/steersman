@@ -173,3 +173,25 @@ def test_preset_requires_integers(
     graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=[preset])
     with pytest.raises(ValueError, match="needs an integer field 'Height'"):
         read_form(graph)
+
+
+@pytest.mark.parametrize(
+    "other, error",
+    [
+        (dict(key="Size", fields=["Height"]), "Duplicate key"),
+        (dict(key="Tall", fields=["Height"]), "more than one preset"),
+    ],
+)
+def test_presets_conflict(
+    graph: dict[str, Any],
+    sizes: list[dict[str, Any]],
+    other: dict[str, object],
+    error: str,
+) -> None:
+    presets = [
+        dict(key="Size", fields=["Width", "Height"], options=[[1024, 1024]]),
+        other | dict(options=[[512]]),
+    ]
+    graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=presets)
+    with pytest.raises(ValueError, match=error):
+        read_form(graph)
