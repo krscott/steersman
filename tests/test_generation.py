@@ -2390,3 +2390,45 @@ def test_chained_captions_partial_batch(
     assert [pin.model.name for pin in output.model_pins] == ["render.safetensors"]
     script.append((listing, 200, b'["render.safetensors"]'))
     preflight(client, output, tmp_path, replay=True, sinks=sinks)
+
+
+@pytest.mark.parametrize("enabled", [False, True])
+def test_keepalive(
+    server: Server, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, enabled: bool
+) -> None:
+    monkeypatch.delenv("STEERSMAN_COMFY_KEEPALIVE", raising=False)
+    client, script = server
+    script.append(("GET /comfy/userdata?dir=workflows&recurse=true", 200, b"[]"))
+    if enabled:
+        monkeypatch.setenv("STEERSMAN_COMFY_KEEPALIVE", "1")
+        script.extend(
+            [("GET /comfy/prompt", 200, b"{}"), ("GET /comfy/prompt", 503, b"private")]
+        )
+
+    async def check() -> None:
+        origin = "http://127.0.0.1:1234"
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+        ) as app:
+            response = await app.get("/api/workflows")
+            assert response.json() == []
+            assert response.headers.get("X-Steersman-Keepalive") == (
+                "1" if enabled else None
+            )
+            url = "/api/keepalive"
+            headers = {"Origin": origin, "X-Steersman": "keepalive"}
+            assert (await app.post(url, headers={"Origin": origin})).status_code == 403
+            assert (
+                await app.post(url, headers={"X-Steersman": "keepalive"})
+            ).status_code == 403
+            ping = await app.post(url, headers=headers)
+            if enabled:
+                assert ping.status_code == 204
+                failure = await app.post(url, headers=headers)
+                assert failure.status_code == 502
+                assert "private" not in failure.text
+            else:
+                assert ping.status_code == 404
+
+    asyncio.run(check())

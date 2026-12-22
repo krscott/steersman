@@ -84,6 +84,12 @@ remote server, run `steersman --comfy-url https://example.org/comfy [directory]`
 Anyone with local server access can run workflows and write results to the
 project. Use only trusted servers and workflows.
 
+For a server that shuts down when idle, set `STEERSMAN_COMFY_KEEPALIVE=1`
+when starting Steersman. After workflow discovery succeeds, each open tab
+checks the configured ComfyUI server every three minutes with `GET /prompt`.
+A failed check stops the timer until you refresh workflows. Close all tabs
+to let the server idle. Browsers may suspend timers in background tabs.
+
 Choose a saved workflow. [Form](#workflow-forms) fields start with saved
 values. Without a form, Generate runs the saved settings. Refresh reloads
 the list and discards edits.

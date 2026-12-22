@@ -169,6 +169,9 @@ class ComfyUI:
         # Keep escaped surrogates until individual filenames can be validated.
         return _paths.validate_python(response.json(), strict=True)
 
+    def keepalive(self) -> None:
+        self._http.get("prompt", timeout=5).raise_for_status()
+
     def workflows(self) -> list[str]:
         response = self._http.get(
             "userdata", params={"dir": "workflows", "recurse": "true"}

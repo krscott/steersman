@@ -103,6 +103,29 @@
     choices = []
   }
 
+  let keepalive = $state(false)
+  $effect(() => {
+    if (!keepalive) return
+    const interval = 3 * 60 * 1000
+    let timer = setTimeout(ping, interval)
+    let stopped = false
+    async function ping() {
+      try {
+        const response = await fetch('/api/keepalive', {
+          method: 'POST', headers: {'X-Steersman': 'keepalive'}, redirect: 'error',
+        })
+        if (response.ok && !stopped) timer = setTimeout(ping, interval)
+        else if (!stopped) keepalive = false
+      } catch {
+        if (!stopped) keepalive = false
+      }
+    }
+    return () => {
+      stopped = true
+      clearTimeout(timer)
+    }
+  })
+
   async function request<T>(url: string, options?: RequestInit): Promise<T> {
     const response = await fetch(url, {cache: 'no-store', redirect: 'error', ...options})
     const data = await response.json()
@@ -110,6 +133,7 @@
       if (typeof data.detail === 'string') error = data.detail
       throw new Error()
     }
+    if (response.headers.get('X-Steersman-Keepalive') === '1') keepalive = true
     return data
   }
 

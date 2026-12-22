@@ -492,7 +492,15 @@ def create_app(
     # their own index without repopulating the new one.
     index: dict[str, tuple[bytes, bytes] | None] = {}
 
+    keepalive = os.getenv("STEERSMAN_COMFY_KEEPALIVE") == "1"
+
     @app.get("/api/workflows")
+    def list_workflows(response: Response) -> list[str]:
+        paths = workflows()
+        if keepalive:
+            response.headers["X-Steersman-Keepalive"] = "1"
+        return paths
+
     def workflows() -> list[str]:
         nonlocal index
         fresh: dict[str, tuple[bytes, bytes] | None] = {}
@@ -609,13 +617,27 @@ def create_app(
 
     busy = Lock()
 
-    @contextmanager
-    def reserve(request: Request, action: str) -> Generator[None]:
+    def check_origin(request: Request, action: str) -> None:
         if (
             request.headers.get("origin") != str(request.base_url).rstrip("/")
             or request.headers.get("x-steersman") != action
         ):
             raise HTTPException(403)
+
+    @app.post("/api/keepalive", status_code=204)
+    def heartbeat(request: Request) -> Response:
+        check_origin(request, "keepalive")
+        if not keepalive:
+            raise HTTPException(404)
+        try:
+            client.keepalive()
+        except httpx.HTTPError:
+            raise HTTPException(502) from None
+        return Response(status_code=204)
+
+    @contextmanager
+    def reserve(request: Request, action: str) -> Generator[None]:
+        check_origin(request, action)
         if action != "save" and (
             not directory.is_dir()
             or directory.is_symlink()
