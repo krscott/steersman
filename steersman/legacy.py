@@ -254,7 +254,9 @@ def convert(graph: Object, digest: str | None, size: tuple[int, int] | None) -> 
             for k in ("width", "height", "batch_size")
         ),
     ]
-    extra["steersman"] = Form(version=1, fields=fields).model_dump()
+    extra["steersman"] = Form(version=1, fields=fields).model_dump(
+        exclude_defaults=True
+    )
     output.resolved_inputs = {
         f.key: output.prompt[str(f.node_id)].inputs[f.input] for f in fields
     }

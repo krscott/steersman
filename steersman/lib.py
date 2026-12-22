@@ -117,10 +117,17 @@ class Field(BaseModel):
     value: str
 
 
+class Preset(BaseModel):
+    key: str
+    fields: list[str]
+    options: list[list[str]]
+
+
 class WorkflowForm(BaseModel):
     path: str
     revision: str
     fields: list[Field]
+    presets: list[Preset]
     batch_size: str | None = None
     batch_key: str | None = None
     matched: str | None = None
@@ -234,7 +241,17 @@ def _prepare(
         Field(key=f.key, kind=f.kind, value=_format(output.resolved_inputs[f.key]))
         for f in (annotation.fields if annotation else [])
     ]
-    workflow = WorkflowForm(path=path, revision=revision, fields=fields)
+    presets = [
+        Preset(
+            key=p.key,
+            fields=p.fields,
+            options=[[_format(value) for value in option] for option in p.options],
+        )
+        for p in (annotation.presets if annotation else [])
+    ]
+    workflow = WorkflowForm(
+        path=path, revision=revision, fields=fields, presets=presets
+    )
     if recorded:
         workflow.sources = recorded.sources
     # Only a single batch input gives an unambiguous placeholder estimate.

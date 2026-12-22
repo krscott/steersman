@@ -18,6 +18,10 @@ _Type_: `Form`
 A user-editable value identified by a key within a **Form** and mapped to a named input on a **Workflow** step.
 _Type_: `FormField`
 
+**Preset**:
+A named list of value combinations for one or more integer **Form fields**, offered as one choice.
+_Type_: `Preset`
+
 **Generation**:
 One execution of a **Workflow** with resolved inputs. It can produce multiple outputs.
 

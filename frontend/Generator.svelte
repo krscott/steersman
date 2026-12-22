@@ -25,7 +25,8 @@
   import { onMount } from 'svelte'
 
   type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'seed' | 'number' | 'boolean', value: string, random?: boolean, picker?: HTMLInputElement, item?: GalleryImage }
-  type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
+  type Preset = { key: string, fields: string[], options: string[][] }
+  type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[], presets: Preset[] }
   let { images, busy = $bindable(), onPending, onSaved, replaying }: { images: GalleryImage[], busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
   let workflow = $state<Workflow>()
@@ -101,6 +102,10 @@
     if (item.kind === 'text') field.value = text
     using = undefined
     choices = []
+  }
+
+  function presetFields(preset: Preset): Field[] {
+    return preset.fields.map(key => workflow!.fields.find(field => field.key === key)!)
   }
 
   async function request<T>(url: string, options?: RequestInit): Promise<T> {
@@ -257,7 +262,23 @@
       <p>Copied from {copied}. Generate creates a new batch.</p>
     {/if}
     {#each workflow.fields as field, i (field)}
-      {#if field.kind === 'seed'}
+      {@const preset = workflow.presets.find(p => p.fields.includes(field.key))}
+      {#if preset}
+        {#if preset.fields[0] === field.key}
+          {@const members = presetFields(preset)}
+          {@const current = members.map(f => f.value)}
+          {@const chosen = preset.options.findIndex(option => option.every((value, j) => value === current[j]))}
+          <label>{preset.key}
+            <select value={String(chosen)} onchange={event => {
+              const option = preset.options[Number(event.currentTarget.value)]
+              if (option) members.forEach((f, j) => f.value = option[j])
+            }}>
+              {#if chosen < 0}<option value="-1">{current.join(' × ')} (current)</option>{/if}
+              {#each preset.options as option, j}<option value={String(j)}>{option.join(' × ')}</option>{/each}
+            </select>
+          </label>
+        {/if}
+      {:else if field.kind === 'seed'}
       <div class="seed">
         <div class="head">
           <label for="seed-{i}">{field.key}</label>

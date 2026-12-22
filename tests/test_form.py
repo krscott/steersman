@@ -34,7 +34,7 @@ def test_named_widgets(graph: dict[str, Any], field: dict[str, Any]) -> None:
     saved = deepcopy(graph)
     form = read_form(graph)
     assert form is not None
-    assert form.model_dump() == graph["extra"]["steersman"]
+    assert form.model_dump(exclude_defaults=True) == graph["extra"]["steersman"]
     assert graph == saved
 
 
@@ -118,4 +118,80 @@ def test_links_are_local_to_the_node(
     assert read_form(graph) is not None
     field["node_id"] = 2
     with pytest.raises(ValueError, match="linked input"):
+        read_form(graph)
+
+
+@pytest.fixture
+def sizes() -> list[dict[str, Any]]:
+    return [
+        dict(key="Width", kind="integer", node_id=7, input="width"),
+        dict(key="Height", kind="integer", node_id=7, input="height"),
+    ]
+
+
+def test_presets(graph: dict[str, Any], sizes: list[dict[str, Any]]) -> None:
+    preset = dict(key="Size", fields=["Width", "Height"], options=[[1024, 1024]])
+    graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=[preset])
+    form = read_form(graph)
+    assert form is not None
+    assert form.model_dump()["presets"] == [preset]
+
+
+@pytest.mark.parametrize(
+    "changes, error",
+    [
+        (dict(key="Width"), "Duplicate key"),
+        (dict(fields=["Width", "Depth"]), "needs an integer field 'Depth'"),
+        (dict(fields=["Width", "Width"]), "repeats a field"),
+        (dict(options=[[1024]]), "one value per field"),
+        (dict(options=[[1024, "tall"]]), "options"),
+        (dict(options=[[1024, True]]), "options"),
+        (dict(options=[[1, 2], [1, 2]]), "repeats an option"),
+        (dict(options=[]), "options"),
+    ],
+)
+def test_invalid_preset(
+    graph: dict[str, Any],
+    sizes: list[dict[str, Any]],
+    changes: dict[str, object],
+    error: str,
+) -> None:
+    preset = dict(key="Size", fields=["Width", "Height"], options=[[1024, 1024]])
+    graph["extra"]["steersman"] = dict(
+        version=1, fields=sizes, presets=[preset | changes]
+    )
+    with pytest.raises(ValueError, match=error):
+        read_form(graph)
+
+
+@pytest.mark.parametrize("kind", ["seed", "number", "text"])
+def test_preset_requires_integers(
+    graph: dict[str, Any], sizes: list[dict[str, Any]], kind: str
+) -> None:
+    sizes[1]["kind"] = kind
+    preset = dict(key="Size", fields=["Width", "Height"], options=[[1, 2]])
+    graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=[preset])
+    with pytest.raises(ValueError, match="needs an integer field 'Height'"):
+        read_form(graph)
+
+
+@pytest.mark.parametrize(
+    "other, error",
+    [
+        (dict(key="Size", fields=["Height"]), "Duplicate key"),
+        (dict(key="Tall", fields=["Height"]), "more than one preset"),
+    ],
+)
+def test_presets_conflict(
+    graph: dict[str, Any],
+    sizes: list[dict[str, Any]],
+    other: dict[str, object],
+    error: str,
+) -> None:
+    presets = [
+        dict(key="Size", fields=["Width", "Height"], options=[[1024, 1024]]),
+        other | dict(options=[[512]]),
+    ]
+    graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=presets)
+    with pytest.raises(ValueError, match=error):
         read_form(graph)

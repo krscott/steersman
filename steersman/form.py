@@ -24,11 +24,22 @@ class FormField(BaseModel):
     input: Text
 
 
+class Preset(BaseModel):
+    """Combinations of integer field values that the Generator offers as one choice."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    key: Text
+    fields: list[Text] = Field(min_length=1)
+    options: list[list[int]] = Field(min_length=1)
+
+
 class Form(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     version: int = Field(ge=1, le=1)
     fields: list[FormField] = Field(min_length=1)
+    presets: list[Preset] = Field(default_factory=list[Preset])
 
     @model_validator(mode="after")
     def check_fields(self) -> Self:
@@ -44,6 +55,27 @@ class Form(BaseModel):
             if target in targets:
                 raise ValueError(f"Multiple fields target {target!r}")
             targets.add(target)
+        by_key = {field.key: field for field in self.fields}
+        grouped: set[str] = set()
+        for preset in self.presets:
+            if preset.key in keys:
+                raise ValueError(f"Duplicate key {preset.key!r}")
+            keys.add(preset.key)
+            if len(set(preset.fields)) != len(preset.fields):
+                raise ValueError(f"Preset {preset.key!r} repeats a field")
+            for key in preset.fields:
+                member = by_key.get(key)
+                if member is None or member.kind != "integer":
+                    raise ValueError(
+                        f"Preset {preset.key!r} needs an integer field {key!r}"
+                    )
+                if key in grouped:
+                    raise ValueError(f"Field {key!r} is in more than one preset")
+                grouped.add(key)
+            if any(len(option) != len(preset.fields) for option in preset.options):
+                raise ValueError(f"Preset {preset.key!r} needs one value per field")
+            if len({tuple(option) for option in preset.options}) != len(preset.options):
+                raise ValueError(f"Preset {preset.key!r} repeats an option")
         return self
 
 
