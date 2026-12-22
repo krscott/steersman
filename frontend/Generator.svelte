@@ -24,7 +24,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
 
-  type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'number' | 'boolean', value: string, picker?: HTMLInputElement, item?: GalleryImage }
+  type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'seed' | 'number' | 'boolean', value: string, random?: boolean, picker?: HTMLInputElement, item?: GalleryImage }
   type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
   let { images, busy = $bindable(), onPending, onSaved, replaying }: { images: GalleryImage[], busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
@@ -128,6 +128,8 @@
     try {
       if (path) {
         workflow = await request<Workflow>('/api/form?path=' + encodeURIComponent(path))
+        // Saved workflows explore new seeds. Copies reproduce the recorded one.
+        for (const field of workflow.fields) if (field.kind === 'seed') field.random = !source
         if (workflow.matched) selectSaved(workflow.matched)
         else selected = path
         copied = source
@@ -160,6 +162,8 @@
     saved = ''
     loadingError = false
     const values = Object.fromEntries(workflow.fields.map(field => [field.key, field.value]))
+    // Steersman picks a random seed for a blank value.
+    const generated = Object.fromEntries(workflow.fields.map(field => [field.key, field.random ? '' : field.value]))
     if (action === 'save') {
       pending = 'Saving workflow…'
       try {
@@ -209,8 +213,10 @@
     pending = count === 1 ? 'Generating…' : `Generating ${count} items…`
     onPending(count)
     try {
-      const results = await post<GalleryImage[]>(action, workflow, values, Object.fromEntries(uploads))
+      const results = await post<GalleryImage[]>(action, workflow, generated, Object.fromEntries(uploads))
       onSaved(results)
+      const used = results.length ? JSON.parse(results[0].inputs) : {}
+      for (const field of workflow.fields) if (field.random && Number.isInteger(used[field.key])) field.value = String(used[field.key])
       saved = results.length === 1 ? 'Saved 1 item' : `Saved ${results.length} items`
     } catch {
       error ||= 'Connection lost. Check ComfyUI history and reload the gallery for saved results before submitting again.'
@@ -252,6 +258,15 @@
       <p>Copied from {copied}. Generate creates a new batch.</p>
     {/if}
     {#each workflow.fields as field (field)}
+      {#if field.kind === 'seed'}
+      <div class="seed">
+        <label>{field.key}
+          <input type="text" inputmode="numeric" disabled={field.random} bind:value={field.value} />
+          {#if field.random}<small>Each Generate picks a new seed and shows it here.</small>{/if}
+        </label>
+        <label class="random"><input type="checkbox" bind:checked={field.random} /> Random</label>
+      </div>
+      {:else}
       <label>{field.key}
         {#if field.item}<small>From {field.item.name}</small>{/if}
         {#if field.kind === 'media'}
@@ -272,6 +287,7 @@
           <input type="text" inputmode={field.kind === 'integer' ? 'numeric' : 'decimal'} bind:value={field.value} />
         {/if}
       </label>
+      {/if}
     {:else}
       <p>This workflow uses its saved settings.</p>
     {/each}
@@ -305,6 +321,9 @@
   input, textarea, select { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; font-size: .95rem; color: inherit; background: #191c20; border: 1px solid #555e67; padding: .6rem; border-radius: .4rem }
   small { overflow-wrap: anywhere }
   textarea { resize: vertical }
+  .seed { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: start; gap: .75rem }
+  .random { display: flex; align-items: center; gap: .35rem; white-space: nowrap; margin-top: 1.9rem }
+  .random input { width: auto }
   .run { background: #93dbcc; color: #141619; font-weight: 600; width: 100% }
   .run:hover:enabled { background: #a7efdf }
   [role=alert] { color: #ffcf89 }

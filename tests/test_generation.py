@@ -919,6 +919,68 @@ def test_generator(
     asyncio.run(check())
 
 
+def test_random_seed(
+    server: Server,
+    tmp_path: Path,
+    expected_prompt: Document,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
+    draws: list[int] = []
+
+    def randbelow(limit: int) -> int:
+        draws.append(limit)
+        return 7
+
+    monkeypatch.setattr("steersman.lib.secrets.randbelow", randbelow)
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    graph["extra"]["steersman"] = dict(
+        version=1, fields=[dict(key="Seed", kind="seed", node_id=2, input="color")]
+    )
+    node: Any = expected_prompt["2"]
+    node["inputs"]["color"] = 7
+    workflow = (GET, 200, json.dumps(graph).encode())
+    info = (INFO, 200, json.dumps(catalog).encode())
+    script.extend(
+        [
+            workflow,
+            info,
+            workflow,
+            info,
+            workflow,
+            info,
+            POST,
+            (HISTORY, 200, history("output")),
+            view("output", image_bytes("PNG")),
+        ]
+    )
+    origin = "http://127.0.0.1:1234"
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url=origin,
+            headers={"X-Steersman": "generate", "Origin": origin},
+        ) as app:
+            form = (await app.get("/api/form?path=example.json")).json()
+            assert form["fields"] == [dict(key="Seed", kind="seed", value="16711680")]
+            job = dict(path=form["path"], revision=form["revision"])
+            bad = await app.post("/api/generate", json=dict(job, values={"Seed": "x"}))
+            assert bad.status_code == 422 and "Seed (seed)" in bad.text
+            response = await app.post(
+                "/api/generate", json=dict(job, values={"Seed": " "})
+            )
+            assert response.status_code == 200, response.text
+            (item,) = response.json()
+            assert json.loads(item["inputs"]) == {"Seed": 7}
+
+    asyncio.run(check())
+    assert draws == [2**32]
+
+
 @pytest.mark.parametrize("failure", ["timeout", "disconnect", 408, 502, 504])
 def test_copy_stops_discovery_on_outage(
     failure: str | int,
