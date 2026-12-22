@@ -1,5 +1,6 @@
 """Read optional form metadata without rewriting the editable workflow."""
 
+import json
 from collections import Counter
 from typing import Literal, Self
 
@@ -8,6 +9,7 @@ from pydantic import Field  # pyright: ignore[reportUnknownVariableType]
 from pydantic import (
     BaseModel,
     ConfigDict,
+    JsonValue,
     model_validator,
 )
 
@@ -24,11 +26,37 @@ class FormField(BaseModel):
     input: Text
 
 
+_TYPES: dict[str, tuple[type, ...]] = {
+    "integer": (int,),
+    "seed": (int,),
+    "number": (int, float),
+    "boolean": (bool,),
+    "text": (str,),
+    "media": (str,),
+}
+
+
+def check_value(field: FormField, value: JsonValue) -> None:
+    if type(value) not in _TYPES[field.kind]:
+        raise ValueError(f"Expected a {field.kind} value for field {field.key!r}")
+
+
+class Preset(BaseModel):
+    """Named combinations of values that the Generator offers for several fields."""
+
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    key: Text
+    fields: list[Text] = Field(min_length=1)
+    options: list[list[int | float | bool | str]] = Field(min_length=1)
+
+
 class Form(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     version: int = Field(ge=1, le=1)
     fields: list[FormField] = Field(min_length=1)
+    presets: list[Preset] = Field(default_factory=list[Preset])
 
     @model_validator(mode="after")
     def check_fields(self) -> Self:
@@ -44,6 +72,32 @@ class Form(BaseModel):
             if target in targets:
                 raise ValueError(f"Multiple fields target {target!r}")
             targets.add(target)
+        by_key = {field.key: field for field in self.fields}
+        grouped: set[str] = set()
+        for preset in self.presets:
+            if preset.key in keys:
+                raise ValueError(f"Duplicate field key {preset.key!r}")
+            keys.add(preset.key)
+            fields: list[FormField] = []
+            for key in preset.fields:
+                member = by_key.get(key)
+                if member is None or member.kind in ("media", "seed"):
+                    raise ValueError(
+                        f"Preset {preset.key!r} needs a value field {key!r}"
+                    )
+                if key in grouped:
+                    raise ValueError(f"Field {key!r} is in more than one preset")
+                grouped.add(key)
+                fields.append(member)
+            for option in preset.options:
+                if len(option) != len(fields):
+                    raise ValueError(f"Preset {preset.key!r} needs one value per field")
+                for field, value in zip(fields, option):
+                    check_value(field, value)
+            if len({json.dumps(option) for option in preset.options}) != len(
+                preset.options
+            ):
+                raise ValueError(f"Preset {preset.key!r} repeats an option")
         return self
 
 

@@ -15,7 +15,6 @@ from pathlib import Path
 from uuid import uuid4
 
 from PIL import Image
-from pydantic import JsonValue
 
 from steersman.comfyui import ComfyUI, Document, MediaFile, Result, Submission
 from steersman.companion import (
@@ -28,7 +27,7 @@ from steersman.companion import (
 )
 from steersman.exporter import Export as Export
 from steersman.exporter import export_workflow
-from steersman.form import Form, FormField, media_fields, read_form
+from steersman.form import Form, check_value, media_fields, read_form
 from steersman.model_files import (
     active_nodes,
     output_classes,
@@ -37,19 +36,6 @@ from steersman.model_files import (
 )
 
 type Exporter = Callable[[Document, Form | None, Document], Export]
-
-
-def _check(field: FormField, value: JsonValue) -> None:
-    allowed = {
-        "integer": (int,),
-        "seed": (int,),
-        "number": (int, float),
-        "boolean": (bool,),
-        "text": (str,),
-        "media": (str,),
-    }
-    if type(value) not in allowed[field.kind]:
-        raise ValueError(f"Expected a {field.kind} value for field {field.key!r}")
 
 
 def _seed(output: Output) -> int | None:
@@ -92,7 +78,7 @@ def resolve(
         raise ValueError("Only declared form fields can be overridden")
     for field in fields:
         if field.key in overrides:
-            _check(field, overrides[field.key])
+            check_value(field, overrides[field.key])
 
     result = export(workflow, deepcopy(form), overrides.copy())
     if read_form(result.workflow) != form:
@@ -118,7 +104,7 @@ def resolve(
         if node is None or field.input not in node.inputs:
             raise ValueError(f"Export omitted the input for field {field.key!r}")
         value = node.inputs[field.input]
-        _check(field, value)
+        check_value(field, value)
         if field.key in overrides and overrides[field.key] != value:
             raise ValueError(f"Export changed the value for field {field.key!r}")
         output.resolved_inputs[field.key] = value

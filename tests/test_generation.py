@@ -928,6 +928,46 @@ def test_seed_requires_int_widget(catalog: dict[str, Any], target: str) -> None:
         export_with_catalog(catalog, graph, read_form(graph), {})
 
 
+def test_form_presets(
+    server: Server,
+    tmp_path: Path,
+    catalog: dict[str, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path_factory: pytest.TempPathFactory,
+) -> None:
+    monkeypatch.setattr("steersman.lib.STATIC", tmp_path_factory.mktemp("static"))
+    client, script = server
+    graph = json.loads(WORKFLOW.read_bytes())
+    fields = [
+        dict(key=key, kind="integer", node_id=7, input=key.lower())
+        for key in ("Width", "Height")
+    ]
+    preset = dict(key="Size", fields=["Width", "Height"], options=[[160, 120], [8, 8]])
+    graph["extra"]["steersman"] = dict(version=1, fields=fields, presets=[preset])
+    script.extend(
+        [
+            (GET, 200, json.dumps(graph).encode()),
+            (INFO, 200, json.dumps(catalog).encode()),
+        ]
+    )
+
+    async def check() -> None:
+        async with httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=create_app(tmp_path, client)),
+            base_url="http://127.0.0.1:1234",
+        ) as app:
+            form = (await app.get("/api/form?path=example.json")).json()
+            assert form["presets"] == [
+                dict(
+                    key="Size",
+                    fields=["Width", "Height"],
+                    options=[["160", "120"], ["8", "8"]],
+                )
+            ]
+
+    asyncio.run(check())
+
+
 def test_seed_field(
     server: Server,
     tmp_path: Path,

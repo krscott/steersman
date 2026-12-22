@@ -129,6 +129,10 @@ seed below 2³¹ and shows it in the field. Uncheck it to reuse or enter a seed.
 Random starts on for saved workflows and off after **Copy to Generator**.
 Map seed fields to inputs that accept that range.
 
+A form [preset](#workflow-forms) shows one dropdown in place of its fields,
+such as a Size that sets Width and Height together. Values that match no
+option, for example after **Copy to Generator**, appear as the current option.
+
 Select a trusted gallery image and choose **Copy to Generator** to replace the
 current form with its companion’s workflow and resolved settings. This needs
 ComfyUI’s node definitions, even when the original or saved workflow is gone.
@@ -531,6 +535,21 @@ Unknown properties inside the annotation are errors. Integer and string IDs
 such as `7` and `"7"` identify the same node. Each target must match exactly
 one top-level node and cannot override a socket marked as linked.
 A `seed` targets an `INT` widget, and the Generator can randomize it.
+
+Optional `presets` group fields into one Generator dropdown. Each preset has
+a key distinct from the field keys, the keys of one or more non-media,
+non-seed fields, and a nonempty list of distinct options with one value per
+field, in order:
+
+```json
+"presets": [
+  {"key": "Size", "fields": ["Width", "Height"],
+   "options": [[1024, 1024], [832, 1216], [1216, 832]]}
+]
+```
+
+A field can belong to at most one preset. Presets only change the Generator
+controls. Generation records and accepts the field values as usual.
 
 The mapping names a ComfyUI input. A widget such as width may be absent from
 the saved socket list. Reading the form never guesses widget order from

@@ -34,7 +34,7 @@ def test_named_widgets(graph: dict[str, Any], field: dict[str, Any]) -> None:
     saved = deepcopy(graph)
     form = read_form(graph)
     assert form is not None
-    assert form.model_dump() == graph["extra"]["steersman"]
+    assert form.model_dump(exclude_defaults=True) == graph["extra"]["steersman"]
     assert graph == saved
 
 
@@ -118,4 +118,57 @@ def test_links_are_local_to_the_node(
     assert read_form(graph) is not None
     field["node_id"] = 2
     with pytest.raises(ValueError, match="linked input"):
+        read_form(graph)
+
+
+@pytest.fixture
+def sizes() -> list[dict[str, Any]]:
+    return [
+        dict(key="Width", kind="integer", node_id=7, input="width"),
+        dict(key="Height", kind="integer", node_id=7, input="height"),
+    ]
+
+
+def test_presets(graph: dict[str, Any], sizes: list[dict[str, Any]]) -> None:
+    preset = dict(key="Size", fields=["Width", "Height"], options=[[1024, 1024]])
+    graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=[preset])
+    form = read_form(graph)
+    assert form is not None
+    assert form.model_dump()["presets"] == [preset]
+
+
+@pytest.mark.parametrize(
+    "changes, error",
+    [
+        (dict(key="Width"), "Duplicate field key"),
+        (dict(fields=["Width", "Depth"]), "needs a value field 'Depth'"),
+        (dict(fields=["Width", "Width"]), "more than one preset"),
+        (dict(options=[[1024]]), "one value per field"),
+        (dict(options=[[1024, "tall"]]), "Expected a integer"),
+        (dict(options=[[1024, True]]), "Expected a integer"),
+        (dict(options=[[1, 2], [1, 2]]), "repeats an option"),
+        (dict(options=[]), "options"),
+    ],
+)
+def test_invalid_preset(
+    graph: dict[str, Any],
+    sizes: list[dict[str, Any]],
+    changes: dict[str, object],
+    error: str,
+) -> None:
+    preset = dict(key="Size", fields=["Width", "Height"], options=[[1024, 1024]])
+    graph["extra"]["steersman"] = dict(
+        version=1, fields=sizes, presets=[preset | changes]
+    )
+    with pytest.raises(ValueError, match=error):
+        read_form(graph)
+
+
+def test_preset_excludes_seeds(
+    graph: dict[str, Any], sizes: list[dict[str, Any]]
+) -> None:
+    sizes[1]["kind"] = "seed"
+    preset = dict(key="Size", fields=["Width", "Height"], options=[[1, 2]])
+    graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=[preset])
+    with pytest.raises(ValueError, match="needs a value field 'Height'"):
         read_form(graph)
