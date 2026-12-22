@@ -19,7 +19,7 @@ A user-editable value identified by a key within a **Form** and mapped to a name
 _Type_: `FormField`
 
 **Preset**:
-Named combinations of values for several **Form fields**, offered as one choice.
+A named list of value combinations for several integer **Form fields**, offered as one choice.
 _Type_: `Preset`
 
 **Generation**:

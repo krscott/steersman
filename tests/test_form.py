@@ -140,12 +140,12 @@ def test_presets(graph: dict[str, Any], sizes: list[dict[str, Any]]) -> None:
 @pytest.mark.parametrize(
     "changes, error",
     [
-        (dict(key="Width"), "Duplicate field key"),
-        (dict(fields=["Width", "Depth"]), "needs a value field 'Depth'"),
+        (dict(key="Width"), "Duplicate key"),
+        (dict(fields=["Width", "Depth"]), "needs an integer field 'Depth'"),
         (dict(fields=["Width", "Width"]), "more than one preset"),
         (dict(options=[[1024]]), "one value per field"),
-        (dict(options=[[1024, "tall"]]), "Expected a integer"),
-        (dict(options=[[1024, True]]), "Expected a integer"),
+        (dict(options=[[1024, "tall"]]), "options"),
+        (dict(options=[[1024, True]]), "options"),
         (dict(options=[[1, 2], [1, 2]]), "repeats an option"),
         (dict(options=[]), "options"),
     ],
@@ -164,11 +164,12 @@ def test_invalid_preset(
         read_form(graph)
 
 
-def test_preset_excludes_seeds(
-    graph: dict[str, Any], sizes: list[dict[str, Any]]
+@pytest.mark.parametrize("kind", ["seed", "number", "text"])
+def test_preset_requires_integers(
+    graph: dict[str, Any], sizes: list[dict[str, Any]], kind: str
 ) -> None:
-    sizes[1]["kind"] = "seed"
+    sizes[1]["kind"] = kind
     preset = dict(key="Size", fields=["Width", "Height"], options=[[1, 2]])
     graph["extra"]["steersman"] = dict(version=1, fields=sizes, presets=[preset])
-    with pytest.raises(ValueError, match="needs a value field 'Height'"):
+    with pytest.raises(ValueError, match="needs an integer field 'Height'"):
         read_form(graph)

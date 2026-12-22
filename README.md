@@ -537,9 +537,9 @@ one top-level node and cannot override a socket marked as linked.
 A `seed` targets an `INT` widget, and the Generator can randomize it.
 
 Optional `presets` group fields into one Generator dropdown. Each preset has
-a key distinct from the field keys, the keys of one or more non-media,
-non-seed fields, and a nonempty list of distinct options with one value per
-field, in order:
+a key distinct from the field keys, the keys of one or more `integer`
+fields, and a nonempty list of distinct options with one integer per field,
+in order:
 
 ```json
 "presets": [
