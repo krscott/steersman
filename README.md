@@ -124,6 +124,11 @@ Choose a saved workflow. [Form](#workflow-forms) fields start with saved
 values. Without a form, Generate runs the saved settings. Refresh reloads
 the list and discards edits.
 
+Seed fields have a **Random** checkbox. When checked, each Generate picks a
+seed below 2³¹ and shows it in the field. Uncheck it to reuse or enter a seed.
+Random starts on for saved workflows and off after **Copy to Generator**.
+Map seed fields to inputs that accept that range.
+
 Select a trusted gallery image and choose **Copy to Generator** to replace the
 current form with its companion’s workflow and resolved settings. This needs
 ComfyUI’s node definitions, even when the original or saved workflow is gone.
@@ -520,11 +525,12 @@ For example, add this property to the existing `extra` object in the
 ```
 
 Version 1 requires a nonempty ordered list. Each field has a unique,
-nonblank key, a kind (`text`, `integer`, `number`, `media` or `boolean`) and a unique
+nonblank key, a kind (`text`, `integer`, `seed`, `number`, `media` or `boolean`) and a unique
 pair of node ID and nonblank input name. All four properties are required.
 Unknown properties inside the annotation are errors. Integer and string IDs
 such as `7` and `"7"` identify the same node. Each target must match exactly
 one top-level node and cannot override a socket marked as linked.
+A `seed` targets an `INT` widget, and the Generator can randomize it.
 
 The mapping names a ComfyUI input. A widget such as width may be absent from
 the saved socket list. Reading the form never guesses widget order from

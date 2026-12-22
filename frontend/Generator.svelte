@@ -24,7 +24,7 @@
 <script lang="ts">
   import { onMount } from 'svelte'
 
-  type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'number' | 'boolean', value: string, picker?: HTMLInputElement, item?: GalleryImage }
+  type Field = { key: string, kind: 'media' | 'text' | 'integer' | 'seed' | 'number' | 'boolean', value: string, random?: boolean, picker?: HTMLInputElement, item?: GalleryImage }
   type Workflow = { sources: Record<string, {path: string, sha256: string}>, matched: string | null, path: string, revision: string, batch_size: string | null, batch_key: string | null, fields: Field[] }
   let { images, busy = $bindable(), onPending, onSaved, replaying }: { images: GalleryImage[], busy: boolean, replaying: boolean, onPending: (count: number) => void, onSaved: (items: GalleryImage[]) => void } = $props()
   let paths = $state<string[]>([])
@@ -128,6 +128,8 @@
     try {
       if (path) {
         workflow = await request<Workflow>('/api/form?path=' + encodeURIComponent(path))
+        // Saved workflows explore new seeds. Copies reproduce the recorded one.
+        for (const field of workflow.fields) if (field.kind === 'seed') field.random = !source
         if (workflow.matched) selectSaved(workflow.matched)
         else selected = path
         copied = source
@@ -159,11 +161,11 @@
     error = ''
     saved = ''
     loadingError = false
-    const values = Object.fromEntries(workflow.fields.map(field => [field.key, field.value]))
+    const values = () => Object.fromEntries(workflow!.fields.map(field => [field.key, field.value]))
     if (action === 'save') {
       pending = 'Saving workflow…'
       try {
-        const path = await post<string>(action, workflow, values)
+        const path = await post<string>(action, workflow, values())
         selectSaved(path)
         saved = 'Saved ' + path + ' to ComfyUI'
       } catch {
@@ -204,12 +206,15 @@
     } finally {
       pending = ''
     }
-    const size = Number(workflow.batch_key === null ? workflow.batch_size : values[workflow.batch_key])
+    // Below 2³¹, which fits seed widgets with signed or unsigned 32-bit limits.
+    for (const field of workflow.fields) if (field.random) field.value = String(crypto.getRandomValues(new Uint32Array(1))[0] >>> 1)
+    const submitted = values()
+    const size = Number(workflow.batch_key === null ? workflow.batch_size : submitted[workflow.batch_key])
     const count = Number.isInteger(size) && size > 0 && size <= 32 ? size : 1
     pending = count === 1 ? 'Generating…' : `Generating ${count} items…`
     onPending(count)
     try {
-      const results = await post<GalleryImage[]>(action, workflow, values, Object.fromEntries(uploads))
+      const results = await post<GalleryImage[]>(action, workflow, submitted, Object.fromEntries(uploads))
       onSaved(results)
       saved = results.length === 1 ? 'Saved 1 item' : `Saved ${results.length} items`
     } catch {
@@ -251,7 +256,17 @@
     {:else if copied}
       <p>Copied from {copied}. Generate creates a new batch.</p>
     {/if}
-    {#each workflow.fields as field (field)}
+    {#each workflow.fields as field, i (field)}
+      {#if field.kind === 'seed'}
+      <div class="seed">
+        <div class="head">
+          <label for="seed-{i}">{field.key}</label>
+          <label class="random"><input type="checkbox" aria-label={'Random ' + field.key} bind:checked={field.random} /> Random</label>
+        </div>
+        <input id="seed-{i}" type="text" inputmode="numeric" readonly={field.random} aria-describedby={field.random ? `seed-${i}-hint` : undefined} bind:value={field.value} />
+        {#if field.random}<small id="seed-{i}-hint">Each Generate picks a new seed and shows it here.</small>{/if}
+      </div>
+      {:else}
       <label>{field.key}
         {#if field.item}<small>From {field.item.name}</small>{/if}
         {#if field.kind === 'media'}
@@ -272,6 +287,7 @@
           <input type="text" inputmode={field.kind === 'integer' ? 'numeric' : 'decimal'} bind:value={field.value} />
         {/if}
       </label>
+      {/if}
     {:else}
       <p>This workflow uses its saved settings.</p>
     {/each}
@@ -299,12 +315,16 @@
   button:disabled { cursor: wait; opacity: .65 }
   .choice { display: block; width: 100%; overflow-wrap: anywhere; text-align: left }
   fieldset { min-width: 0; border: 0; padding: 0; margin: 0 }
-  label { color: #c8d1da; font-size: .86rem; display: grid; gap: .35rem; min-width: 0 }
+  label, .seed { color: #c8d1da; font-size: .86rem; display: grid; gap: .35rem; min-width: 0 }
   .picker { display: grid; grid-template-columns: minmax(0,1fr) auto; align-items: end; gap: .5rem }
   fieldset > *, .controls > * { margin-bottom: 1rem }
   input, textarea, select { min-width: 0; width: 100%; box-sizing: border-box; font: inherit; font-size: .95rem; color: inherit; background: #191c20; border: 1px solid #555e67; padding: .6rem; border-radius: .4rem }
   small { overflow-wrap: anywhere }
   textarea { resize: vertical }
+  .head { display: flex; justify-content: space-between; align-items: center; gap: .5rem }
+  .random { display: flex; align-items: center; gap: .35rem; white-space: nowrap; flex: none }
+  .random input { width: auto }
+  input[readonly] { color: #9aa3ad }
   .run { background: #93dbcc; color: #141619; font-weight: 600; width: 100% }
   .run:hover:enabled { background: #a7efdf }
   [role=alert] { color: #ffcf89 }

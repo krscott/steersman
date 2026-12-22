@@ -318,7 +318,9 @@ def _parse(field: Field, value: str) -> JsonValue:
         if field.kind == "boolean":
             if value in ("true", "false"):
                 return value == "true"
-        elif field.kind == "integer" or value.strip().lstrip("+-").isdecimal():
+        elif (
+            field.kind in ("integer", "seed") or value.strip().lstrip("+-").isdecimal()
+        ):
             return int(value)
         else:
             number = float(value)

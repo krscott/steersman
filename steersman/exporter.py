@@ -265,7 +265,12 @@ def export_with_catalog(
         for field in form.fields if form else []:
             address = f"{field.node_id}.{field.input}"
             slot = slots.get(address)
-            if not slot or kinds.get(slot["type"], field.kind) != field.kind:
+            # A seed is an integer widget that the Generator can randomize.
+            if not slot or (
+                slot["type"] != "INT"
+                if field.kind == "seed"
+                else kinds.get(slot["type"], field.kind) != field.kind
+            ):
                 raise _InvalidWorkflow(
                     "Check the form target and kind against editable ComfyUI widgets."
                 )

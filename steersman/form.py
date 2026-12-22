@@ -19,7 +19,7 @@ class FormField(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     key: Text
-    kind: Literal["text", "integer", "number", "boolean", "media"]
+    kind: Literal["text", "integer", "seed", "number", "boolean", "media"]
     node_id: NodeId
     input: Text
 

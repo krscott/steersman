@@ -42,6 +42,7 @@ type Exporter = Callable[[Document, Form | None, Document], Export]
 def _check(field: FormField, value: JsonValue) -> None:
     allowed = {
         "integer": (int,),
+        "seed": (int,),
         "number": (int, float),
         "boolean": (bool,),
         "text": (str,),
