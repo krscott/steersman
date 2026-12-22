@@ -530,7 +530,7 @@ pair of node ID and nonblank input name. All four properties are required.
 Unknown properties inside the annotation are errors. Integer and string IDs
 such as `7` and `"7"` identify the same node. Each target must match exactly
 one top-level node and cannot override a socket marked as linked.
-A `seed` is an integer that the Generator can randomize.
+A `seed` targets an `INT` widget, and the Generator can randomize it.
 
 The mapping names a ComfyUI input. A widget such as width may be absent from
 the saved socket list. Reading the form never guesses widget order from
